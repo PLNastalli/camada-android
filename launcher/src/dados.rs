@@ -133,6 +133,10 @@ pub fn jogar(perfil: &str, link: Option<&str>) -> Result<std::process::Child, St
     // token de ativação que era do launcher não serve para o jogo
     c.env_remove("XDG_ACTIVATION_TOKEN").stdin(Stdio::null()).stdout(l).stderr(l2).spawn().map_err(|e| format!("Não consegui abrir o camada-android: {e}"))
 }
+/// Fala com o Roblox já aberto nesta conta (vazio: chama a janela; "fechar": encerra). false: não há nenhum.
+pub fn aberto(pasta: &Path, pedido: &str) -> bool { use std::io::Write; std::os::unix::net::UnixStream::connect(pasta.join("camada.sock")).is_ok_and(|mut s| { let _ = s.write_all(pedido.as_bytes()); true }) }
+/// Pede para fechar e espera a janela sair (ela grava as opções do Roblox antes).
+pub fn fechar(pasta: &Path) -> bool { if !aberto(pasta, "fechar") { return true } for _ in 0..80 { std::thread::sleep(std::time::Duration::from_millis(100)); if std::os::unix::net::UnixStream::connect(pasta.join("camada.sock")).is_err() { return true } } false }
 pub fn motivo() -> String {
     let t = std::fs::read(guardados().join("ultimo.log")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     t.lines().rev().find_map(|l| l.strip_prefix("erro: ")).map(String::from).unwrap_or("O Roblox fechou com erro. Veja o relatório em Ajustes, Ferramentas.".into())

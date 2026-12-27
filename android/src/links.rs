@@ -14,7 +14,7 @@ fn soquete(dados: &str) -> String { format!("{dados}/camada.sock") }
 /// Entrega o link a uma janela já aberta com os mesmos dados. false: não há nenhuma.
 pub fn entregar(dados: &str, link: Option<&str>) -> bool { let Ok(mut s) = UnixStream::connect(soquete(dados)) else { return false }; let _ = s.write_all(link.unwrap_or("").as_bytes()); true }
 pub fn escutar(dados: &str) { let p = soquete(dados); if UnixStream::connect(&p).is_ok() { return } let _ = std::fs::remove_file(&p); let Ok(l) = UnixListener::bind(&p) else { eprintln!("[links] não consegui escutar em {p}"); return };
-    std::thread::spawn(move || for s in l.incoming().flatten() { let _ = s.set_read_timeout(Some(Duration::from_secs(2))); let mut t = String::new(); let _ = s.take(4096).read_to_string(&mut t); if t.is_empty() { crate::java::pede(crate::java::Pedido::Chamar) } else if let Some(u) = normal(&t) { println!("[links] recebido"); crate::java::pede(crate::java::Pedido::Link(u)) } }); }
+    std::thread::spawn(move || for s in l.incoming().flatten() { let _ = s.set_read_timeout(Some(Duration::from_secs(2))); let mut t = String::new(); let _ = s.take(4096).read_to_string(&mut t); if t.is_empty() { crate::java::pede(crate::java::Pedido::Chamar) } else if t == "fechar" { crate::java::pede(crate::java::Pedido::Encerrar) } else if let Some(u) = normal(&t) { println!("[links] recebido"); crate::java::pede(crate::java::Pedido::Link(u)) } }); }
 /// Mostra "jogando" no Discord. Só liga com CAMADA_DISCORD_ID (o número do seu aplicativo no portal do Discord).
 pub fn discord() {
     let Some(id) = std::env::var("CAMADA_DISCORD_ID").ok().filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())) else { return };
