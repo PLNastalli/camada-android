@@ -1,5 +1,5 @@
 #!/bin/bash
-# Faz as vezes do compilador C para o único arquivo C que o launcher usa (log_shim.c do wayland-backend). Recusa qualquer outro.
+# Stands in for the C compiler for the only C file the launcher uses (wayland-backend's log_shim.c). Refuses any other.
 o= f= ; while [ $# -gt 0 ]; do case "$1" in -o) o="$2"; shift;; *.c) f="$1";; esac; shift; done
-case "$f" in */client_impl/log_shim.c) c="--cfg cliente";; */server_impl/log_shim.c) c=;; *) echo "lig/cc: não sei compilar '$f'" >&2; exit 1;; esac
+case "$f" in */client_impl/log_shim.c) c="--cfg cliente";; */server_impl/log_shim.c) c=;; *) echo "lig/cc: don't know how to compile '$f'" >&2; exit 1;; esac
 exec env -u RUSTFLAGS rustc --edition=2021 --crate-type=lib --emit=obj -C panic=abort -C opt-level=2 -C codegen-units=1 -A warnings $c -o "$o" "$(dirname "$(readlink -f "$0")")/registro.rs"

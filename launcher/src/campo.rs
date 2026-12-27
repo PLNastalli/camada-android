@@ -1,4 +1,4 @@
-//! Campo de texto de uma linha: digitação com acentos e IME, colar, selecionar tudo e mover o cursor.
+//! Single-line text field: typing with accents and IME, paste, select all and move the cursor.
 use gpui::{canvas, div, prelude::*, px, rgb, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler, FocusHandle, KeyDownEvent, MouseButton, Pixels, Point, SharedString, UTF16Selection, Window};
 use std::ops::Range;
 
