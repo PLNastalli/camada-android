@@ -1,0 +1,150 @@
+//! Ordem de inicialização do aplicativo, igual à do código Java do APK 2.750.2046.
+use crate::{android, web, c::*, elf, janela::{self, Ev}, java::{self, *}, jni::{self, *}};
+use std::sync::mpsc;
+type R = usize;
+fn nat(n: &str) -> Option<usize> {
+    let l = elf::LIB.get()?; let (c, m) = n.rsplit_once('.')?;
+    if let Some(f) = jni::NATIVES.lock().unwrap().as_ref().and_then(|x| x.get(n).copied()) { return Some(f) }
+    let r = unsafe { l.sym(&format!("Java_{}_{}", c.replace('_', "_1").replace('$', "_00024").replace('/', "_"), m.replace('_', "_1"))) };
+    if r.is_none() { eprintln!("[camada] método nativo ausente: {n}") } r
+}
+/// Chama um método nativo: (JNIEnv*, classe ou objeto, argumentos...).
+macro_rules! n { ($c:expr, $this:expr; $($a:expr => $t:ty),* ; $r:ty) => {{ if crate::verbose() { eprintln!("[app] {}", $c) }
+    match nat($c) { Some(f) => { let f: unsafe extern "C" fn(P, R $(, $t)*) -> $r = std::mem::transmute(f); Some(f(jni::env(), $this $(, $a)*)) } None => None } }} }
+const NS: &str = "com/roblox/engine/jni/NativeSettingsInterface";
+unsafe fn set(m: &str, a: &[&str]) { let c = format!("{NS}.{m}"); match a.len() { 1 => { n!(&c, class(NS); s(a[0]) => R; ()); } _ => { n!(&c, class(NS); s(a[0]) => R, s(a[1]) => R; ()); } } }
+const GA: &str = "com/google/androidgamesdk/GameActivity";
+/// Opção "taxa máxima de quadros" do Roblox: troca só o padrão (-1) por 240, o maior valor que ele oferece no PC. Uma escolha feita no menu do jogo é mantida.
+fn soltar_fps(files: &str) {
+    let p = format!("{files}/appData/GlobalBasicSettings_13.xml"); let Ok(t) = std::fs::read_to_string(&p) else { return };
+    let n = t.replacen("<int name=\"FramerateCap\">-1</int>", "<int name=\"FramerateCap\">240</int>", 1);
+    if n != t { let tmp = format!("{p}.novo"); if std::fs::write(&tmp, n).and_then(|_| std::fs::rename(&tmp, &p)).is_ok() { println!("[5] limite de FPS do Roblox: 240") } }
+}
+const GL: &str = "com/roblox/engine/jni/NativeGLInterface";
+const IN: &str = "com/roblox/engine/jni/NativeInputInterface";
+
+// ---- chamadas usadas pelo módulo web
+const WV: &str = "com/roblox/protocols/webview/WebViewProtocol";
+pub unsafe fn wv(m: &str) -> String { n!(&format!("{WV}.{m}"), class(WV); ; R).and_then(text).unwrap_or_default() }
+pub unsafe fn cookies_get(d: &str) -> String { n!(&format!("{NS}.nativeGetCookiesInNetscapeFormat"), class(NS); s(d) => R; R).and_then(text).unwrap_or_default() }
+pub unsafe fn cookies_set(d: &str, c: &str) { n!(&format!("{NS}.nativeSetMultipleCookies"), class(NS); s(d) => R, s(c) => R; ()); }
+pub mod bus { use super::*; const MB: &str = "com/roblox/universalapp/messagebus/MessageBus"; fn mb() -> R { static M: std::sync::OnceLock<R> = std::sync::OnceLock::new(); *M.get_or_init(|| new(MB, K::Obj)) }
+    unsafe fn id(p: &str, m: &str) -> R { n!(&format!("{MB}.getMessageId"), class(MB); s(p) => R, s(m) => R; R).unwrap_or(0) }
+    pub unsafe fn assinar(p: &str, m: &str, cb: R) { n!(&format!("{MB}.doSubscribeRaw"), mb(); id(p, m) => R, cb => R, 0 => u8; R); }
+    pub unsafe fn responder(p: &str, m: &str, cb: R) { n!(&format!("{MB}.setRequestHandlerRaw"), mb(); s(p) => R, s(m) => R, cb => R; ()); }
+    pub unsafe fn publicar(p: &str, m: &str, j: &str) { n!(&format!("{MB}.publishRaw"), mb(); id(p, m) => R, s(j) => R; ()); }
+    pub unsafe fn pronto() { n!(&format!("{WV}.initializeAndroidWebViewProtocol"), class(WV); ; ());
+        let c = "com/roblox/universalapp/cookie/JNICookieProtocol"; n!(&format!("{c}.updateOnSetCookieHandler"), new(c, K::Obj); new("com/roblox/universalapp/cookie/CookieProtocol$OnSetCookieHandlerImpl", K::Obj) => R; ()); } }
+
+pub unsafe fn onload() -> c_int { let f: unsafe extern "C" fn(P, P) -> c_int = std::mem::transmute(elf::LIB.get().unwrap().sym("JNI_OnLoad").unwrap()); f(jni::vm(), std::ptr::null_mut()) }
+
+pub unsafe fn rodar(segundos: Option<u64>) {
+    let act = activity(); let d = DIRS.get().unwrap(); let am = assets();
+    let (tx, rx) = mpsc::channel(); *FILA.lock().unwrap() = Some(tx);
+    android::prepare(0);
+    // RobloxApplication.onCreate
+    n!("com/roblox/client/JNIAAssetManagerSetup.initNative", 0; am => R; ());
+    n!("com/roblox/client/LocalStorageManager.initStorageManagerNativeV3", 0; am => R, s(&d.files) => R, s(&d.cache) => R; ());
+    n!("com/roblox/universalapp/linking/JNIBaseUrlProtocol.init", 0; act => R; ());
+    n!("com/roblox/universalapp/linking/JNIWebLoginProtocol.init", 0; act => R; ());
+    // og.k0.s(); o Crashpad fica de fora: falhas desta camada não são falhas do Roblox
+    set("nativeSetExceptionReasonFilename", &["exception_reason.txt"]);
+    set("nativeSetBaseUrl", &["https://www.roblox.com", "https://api.roblox.com"]);
+    set("nativeSetRobloxChannel", &[""]); set("nativeOverrideChannelPlatformName2", &["GoogleAndroidApp"]);
+    set("nativeSetCacheDirectory", &[&d.cache]); set("nativeSetFilesDirectory", &[&d.files]);
+    n!(&format!("{NS}.nativeInitFastLog"), class(NS); ; ()); set("nativeSetRobloxVersion", &[versao()]);
+    set("nativeSetExternalDirectory", &[&d.ext]); set("nativeSetBaseDataDirectories", &[&d.data, &d.ext]); set("nativeSetPreferencesFile", &["prefs"]);
+    web::restaurar(); web::iniciar();
+    // MainGameActivity.onCreate
+    let mg = "com/roblox/client/startup/MainGameActivity";
+    n!(&format!("{mg}.nativeSetAssetPath"), class(mg); s(&d.assets) => R; ());
+    soltar_fps(&d.files);
+    n!(&format!("{mg}.nativeEnableVersionBFlagCache"), class(mg); 0 => u8; ());
+    let h = n!(&format!("{GA}.initializeNativeCode"), act; s(&d.files) => R, s(&d.data) => R, s(&d.ext) => R, am => R, 0 => R, config() => R; i64).unwrap_or(0);
+    println!("[5] GameActivity iniciada: {h:#x}"); if h == 0 { return }
+    let ga = |m: &str| format!("{GA}.{m}"); let mut medida = (std::time::Instant::now(), 0u64, 0u32);
+    // o app informa a taxa do monitor ao iniciar; sem isso o motor assume um padrão baixo
+    if let Some((hz, todas)) = janela::taxas() {
+        println!("[5] monitor: {hz} Hz"); let v = new("[F", K::Prim(todas.iter().flat_map(|x| x.to_le_bytes()).collect(), 4));
+        n!(&format!("{GL}.nativePassCurrentDisplayRefreshRate"), class(GL); hz => f32; ()); n!(&format!("{GL}.nativePassSupportedRefreshRates"), class(GL); v => R; ());
+    }
+    let ic = new("com/google/androidgamesdk/gametextinput/InputConnection", K::Obj);
+    n!(&ga("setInputConnectionNative"), act; h => i64, ic => R; ());
+    n!(&ga("onStartNative"), act; h => i64; ()); n!(&ga("onResumeNative"), act; h => i64; ());
+    n!(&ga("onSurfaceCreatedNative"), act; h => i64, surface() => R; ());
+    let (w, hh) = android::size();
+    n!(&ga("onSurfaceChangedNative"), act; h => i64, surface() => R, 1 => c_int, w => c_int, hh => c_int; ());
+    n!(&ga("onContentRectChangedNative"), act; h => i64, 0 => c_int, 0 => c_int, w => c_int, hh => c_int; ());
+    n!(&ga("onWindowFocusChangedNative"), act; h => i64, 1 => u8; ());
+    println!("[6] superfície entregue ao motor ({w}x{hh})");
+    use std::io::Write; let _ = std::io::stdout().flush();
+    let t0 = std::time::Instant::now(); let (mut mx, mut my) = (0f32, 0f32); let mut salvo = t0; let mut pintado = t0; let mut mudou: Option<std::time::Instant> = None; let mut caixa: Option<(i64, String, bool, janela::Caixa)> = None; let mut preso = false;
+    let f = |m: &str| nat(m).unwrap_or(0);
+    let key = f(&format!("{GL}.nativePassKeyEvent")); let mv = f(&format!("{IN}.nativePassMouseMove")); let bt = f(&format!("{IN}.nativePassMouseButton")); let wh = f(&format!("{IN}.nativePassMouseWheel")); let lk = f(&format!("{IN}.nativeGetMainWindowIsMouseLockedCenter"));
+    let (e, cg, ci) = (jni::env(), class(GL), class(IN)); let mut pronto = false;
+    let mut marca = (0u64, t0); loop {
+        if segundos.is_some_and(|s| t0.elapsed().as_secs() + 4 >= s) && marca.0 == 0 { marca = (crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst), std::time::Instant::now()) }
+        // FPS real a cada 5 s em dados/fps.log (recomeça a cada execução, no máximo 2 h)
+        if medida.0.elapsed().as_secs() >= 5 && medida.2 < 1440 { use std::io::Write; let q = crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst); let p = format!("{}/fps.log", d.data);
+            if let Ok(mut a) = std::fs::OpenOptions::new().create(true).write(true).append(medida.2 > 0).truncate(medida.2 == 0).open(p) { let _ = writeln!(a, "{:5} s  {:.0} FPS", t0.elapsed().as_secs(), (q - medida.1) as f32 / medida.0.elapsed().as_secs_f32()); }
+            medida = (std::time::Instant::now(), q, medida.2 + 1) }
+        android::poll_once(4, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        if segundos.is_some_and(|s| t0.elapsed().as_secs() >= s) { web::fechar(); web::salvar(); println!("[7] tempo de teste encerrado; {:.0} FPS nos últimos segundos", (crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) - marca.0) as f32 / marca.1.elapsed().as_secs_f32()); return }
+        if pronto && salvo.elapsed().as_secs() >= 30 { salvo = std::time::Instant::now(); web::salvar() }
+        while let Ok(p) = rx.try_recv() { match p {
+            Pedido::Teclado(id, t, manual, c) => { if crate::verbose() { eprintln!("[camada] campo de texto ativo") } janela::editar(None, ""); janela::editar(Some(&c), &t); caixa = Some((id, t, manual, c)) } Pedido::SemTeclado => { caixa = None; janela::editar(None, "") }
+            Pedido::Iniciar => {
+                n!(&format!("{NS}.nativeSetDeviceInfo"), class(NS); device() => R; ());
+                n!(&format!("{mg}.nativeAppBridgeSetInitParams"), class(mg); init_params() => R; ());
+            }
+            Pedido::Web(u, t) => web::abrir(&u, &t), Pedido::WebMuda(u, t, v) => web::mudar(u, t, v), Pedido::WebFim => web::fechar(), Pedido::Sessao => web::salvar(),
+            Pedido::WebJs(t) => { n!(&format!("{WV}.signalJavascriptCallback"), class(WV); s(&t) => R; ()); }
+            Pedido::WebSaiu(id) => if web::saiu_janela(id) { eprintln!("[web] janela fechada pelo usuário"); bus::publicar(&wv("getProtocolName"), &wv("getHandleWindowCloseId"), "{}") },
+            Pedido::Fechar => { web::fechar(); web::salvar(); return } Pedido::Reiniciar => {} } }
+        // só encaminha entrada depois que o motor desenhou algo
+        if !pronto { pronto = crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) > 0; }
+        let trava = pronto && lk != 0 && { let f: unsafe extern "C" fn(P, R) -> u8 = std::mem::transmute(lk); f(e, ci) != 0 };
+        if trava != preso { preso = trava; janela::prender(trava); if trava { janela::centro() } }
+        // arrastar a borda gera muitos tamanhos: espera parar. O motor só refaz o quadro principal quando recebe a superfície de novo, como numa rotação de tela
+        if mudou.is_some_and(|t| t.elapsed().as_millis() >= 250) { mudou = None; let (w, hh) = android::size();
+            n!(&ga("onSurfaceDestroyedNative"), act; h => i64; ()); n!(&ga("onSurfaceCreatedNative"), act; h => i64, surface() => R; ());
+            n!(&ga("onSurfaceChangedNative"), act; h => i64, surface() => R, 1 => c_int, w => c_int, hh => c_int; ());
+            n!(&ga("onContentRectChangedNative"), act; h => i64, 0 => c_int, 0 => c_int, w => c_int, hh => c_int; ()); n!(&ga("onConfigurationChangedNative"), act; h => i64, config() => R; ()); }
+        // redesenha a caixa de texto: o conteúdo se perde se a janela sair da tela
+        if let Some((_, b, _, c)) = &caixa { if pintado.elapsed().as_millis() >= 250 { pintado = std::time::Instant::now(); janela::editar(Some(c), b) } }
+        for ev in janela::eventos() { 
+            match ev {
+                Ev::Close => { n!(&ga("onPauseNative"), act; h => i64; ()); web::fechar(); web::salvar(); println!("[7] janela fechada"); return }
+                Ev::Size(..) => mudou = Some(std::time::Instant::now()),
+                Ev::Focus(on) => { n!(&ga("onWindowFocusChangedNative"), act; h => i64, on as u8 => u8; ()); }
+                _ if !pronto => {}
+                Ev::Move(x, y) => { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); let (x, y) = (x as f32, y as f32);
+                    if preso { let (w, h) = android::size(); let (cx, cy) = ((w / 2) as f32, (h / 2) as f32); if (x, y) != (cx, cy) { f(e, ci, cx, cy, x - cx, y - cy); janela::centro(); } (mx, my) = (cx, cy) }
+                    else { f(e, ci, x, y, x - mx, y - my); (mx, my) = (x, y) } }
+                Ev::Button { down, b, x, y } => match b {
+                    4 | 5 => if down { let f: unsafe extern "C" fn(P, R, f32, f32, f32) = std::mem::transmute(wh); f(e, ci, x as f32, y as f32, if b == 4 { 1.0 } else { -1.0 }) },
+                    1..=3 => { // Android: 1 = esquerdo, 2 = direito, 4 = meio; o app passa (botão - 1)
+                        let f: unsafe extern "C" fn(P, R, f32, f32, u8, c_int) = std::mem::transmute(bt); f(e, ci, x as f32, y as f32, down as u8, [0, 3, 1][b as usize - 1]) }
+                    _ => {} },
+                Ev::Key { down, sym, scan, rep, text, state } => {
+                    if let Some((id, buf, manual, c)) = &mut caixa { if down { if texto(*id, buf, *manual, sym, &text, state) { caixa = None; janela::editar(None, "") } else { janela::editar(Some(c), buf) } } continue }
+                    let k = tecla(sym); if k != 0 { let f: unsafe extern "C" fn(P, R, u8, c_int, c_int, u8) = std::mem::transmute(key); f(e, cg, down as u8, scan, k, rep as u8) } }
+            }
+        }
+    }
+}
+/// Edição simples da caixa de texto ativa: o conteúdo inteiro é reenviado a cada tecla. Devolve true quando a edição termina.
+unsafe fn texto(id: i64, b: &mut String, manual: bool, sym: u32, t: &str, state: u32) -> bool {
+    let passa = |b: &str, fim: u8| { let n = b.encode_utf16().count() as c_int; n!(&format!("{GL}.syncTextboxTextAndCursorPosition2"), class(GL); s(b) => R, n => c_int; ()); n!(&format!("{GL}.nativePassText"), class(GL); id => i64, s(b) => R, fim => u8, n => c_int; ()); };
+    match sym { 0xff08 => { b.pop(); } 0xff0d | 0xff8d => { n!(&format!("{GL}.nativeReturnPressedFromOnScreenKeyboard"), class(GL); id => i64; ()); if !manual { passa(b, 1); } return !manual } 0xff1b => { n!(&format!("{GL}.nativeReleaseFocus"), class(GL); id => i64; ()); return true }
+        _ if t.is_empty() || state & 4 != 0 => return false, _ => b.push_str(t) }
+    passa(b, 0); false
+}
+/// Keysym do X11 -> KeyEvent.KEYCODE_* do Android.
+pub fn tecla(k: u32) -> c_int { match k {
+    0x30..=0x39 => k as c_int - 0x30 + 7, 0x61..=0x7a => k as c_int - 0x61 + 29, 0x41..=0x5a => k as c_int - 0x41 + 29,
+    0xff52 => 19, 0xff54 => 20, 0xff51 => 21, 0xff53 => 22, 0x20 => 62, 0xff0d => 66, 0xff8d => 160, 0xff08 => 67, 0xffff => 112, 0xff09 | 0xfe20 => 61, 0xff1b => 111,
+    0xffe1 => 59, 0xffe2 => 60, 0xffe3 => 113, 0xffe4 => 114, 0xffe9 => 57, 0xffea | 0xfe03 => 58, 0x2c => 55, 0x2e => 56, 0x2d => 69, 0x3d => 70, 0x5b => 71, 0x5d => 72, 0x5c => 73, 0x3b => 74, 0x27 => 75, 0x2f => 76, 0x60 => 68,
+    0xff55 => 92, 0xff56 => 93, 0xff50 => 122, 0xff57 => 123, 0xffbe..=0xffc9 => k as c_int - 0xffbe + 131, _ => 0 } }
+#[cfg(test)] mod t { #[test] fn teclas() { use super::tecla; assert_eq!((tecla(0x77), tecla(0x57), tecla(0x20), tecla(0xffbe), tecla(0x31)), (51, 51, 62, 131, 8)); } }
+#[allow(unused)] fn _u() { let _ = java::uptime; }

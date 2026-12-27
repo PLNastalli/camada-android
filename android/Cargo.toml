@@ -1,0 +1,10 @@
+[package]
+name = "camada-android"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+[profile.release]
+panic = "abort"
+debug = 1
+[profile.dev]
+panic = "abort"
