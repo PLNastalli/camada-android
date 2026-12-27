@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "camada-android"
-version = "0.3.17"
+version = "0.3.18"

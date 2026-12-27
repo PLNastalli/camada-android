@@ -71,10 +71,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { imagem: "ubuntu:24.04", instalar: "apt-get update && apt-get install -y --no-install-recommends curl bubblewrap libwebkit2gtk-4.1-0 libpulse0 libxrandr2 libxi6 libegl1 libgles2 libvulkan1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libfontconfig1 libfreetype6" }
-          - { imagem: "debian:13", instalar: "apt-get update && apt-get install -y --no-install-recommends curl bubblewrap libwebkit2gtk-4.1-0 libpulse0 libxrandr2 libxi6 libegl1 libgles2 libvulkan1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libfontconfig1 libfreetype6" }
-          - { imagem: "fedora:latest", instalar: "dnf install -y curl bubblewrap webkit2gtk4.1 pulseaudio-libs libXrandr libXi libglvnd-egl libglvnd-gles vulkan-loader libwayland-egl libwayland-cursor libxkbcommon-x11 fontconfig freetype" }
-          - { imagem: "archlinux:latest", instalar: "pacman -Syu --noconfirm curl bubblewrap webkit2gtk-4.1 libpulse libxrandr libxi libglvnd vulkan-icd-loader wayland libxkbcommon-x11 fontconfig freetype2" }
+          - { imagem: "ubuntu:24.04", instalar: "apt-get update && apt-get install -y --no-install-recommends curl openssl bubblewrap libwebkit2gtk-4.1-0 libpulse0 libxrandr2 libxi6 libegl1 libgles2 libvulkan1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libfontconfig1 libfreetype6" }
+          - { imagem: "debian:13", instalar: "apt-get update && apt-get install -y --no-install-recommends curl openssl bubblewrap libwebkit2gtk-4.1-0 libpulse0 libxrandr2 libxi6 libegl1 libgles2 libvulkan1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libfontconfig1 libfreetype6" }
+          - { imagem: "fedora:latest", instalar: "dnf install -y curl openssl bubblewrap webkit2gtk4.1 pulseaudio-libs libXrandr libXi libglvnd-egl libglvnd-gles vulkan-loader libwayland-egl libwayland-cursor libxkbcommon-x11 fontconfig freetype" }
+          - { imagem: "archlinux:latest", instalar: "pacman -Syu --noconfirm curl openssl bubblewrap webkit2gtk-4.1 libpulse libxrandr libxi libglvnd vulkan-icd-loader wayland libxkbcommon-x11 fontconfig freetype2" }
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: camada-android, path: saida }
@@ -106,6 +106,7 @@ jobs:
         with: { path: codigo }
       - name: sem a proteção contra trapaças, nada é publicado
         run: chmod +x saida/camada-android && codigo/conferir-protecao.sh saida/camada-android
+      # versions already installed look for the words "# versao": never rename or translate them
       - run: cd saida && { echo "# versao $GITHUB_REF_NAME"; sha256sum camada-android camada-launcher camada-android-x86_64.AppImage camada-android.flatpak; } > SHA256SUMS && cat SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" saida/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
         env: { GH_TOKEN: "${{ github.token }}" }

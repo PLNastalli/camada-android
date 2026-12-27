@@ -34,9 +34,9 @@ An AppImage and a Flatpak bundle are on the [releases page](https://github.com/P
 
 | Distribution | Packages |
 |---|---|
-| Ubuntu, Debian | `sudo apt install curl bubblewrap libwebkit2gtk-4.1-0 libpulse0 libxrandr2 libxi6 libegl1 libgles2 libvulkan1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libfontconfig1 libfreetype6` |
-| Fedora | `sudo dnf install curl bubblewrap webkit2gtk4.1 pulseaudio-libs libXrandr libXi libglvnd-egl libglvnd-gles vulkan-loader libwayland-egl libwayland-cursor libxkbcommon-x11 fontconfig freetype` |
-| Arch | `sudo pacman -S curl bubblewrap webkit2gtk-4.1 libpulse libxrandr libxi libglvnd vulkan-icd-loader wayland libxkbcommon-x11 fontconfig freetype2` |
+| Ubuntu, Debian | `sudo apt install curl openssl bubblewrap libwebkit2gtk-4.1-0 libpulse0 libxrandr2 libxi6 libegl1 libgles2 libvulkan1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libfontconfig1 libfreetype6` |
+| Fedora | `sudo dnf install curl openssl bubblewrap webkit2gtk4.1 pulseaudio-libs libXrandr libXi libglvnd-egl libglvnd-gles vulkan-loader libwayland-egl libwayland-cursor libxkbcommon-x11 fontconfig freetype` |
+| Arch | `sudo pacman -S curl openssl bubblewrap webkit2gtk-4.1 libpulse libxrandr libxi libglvnd vulkan-icd-loader wayland libxkbcommon-x11 fontconfig freetype2` |
 
 You also need your graphics driver's Vulkan package. `camada-android --conferir` tells you what is missing.
 
@@ -147,7 +147,7 @@ Everything below can be set in the launcher, without a terminal:
 
 To show game names, pictures and search results, the launcher asks Roblox's public web services, without sending your session. It also asks GitHub whether there is a new version.
 
-**Updates:** when the launcher opens, it downloads a newer published version in the background, checks its SHA-256 and that it runs, and swaps it in. It never swaps while Roblox is open, and a failed download changes nothing. In the settings you can choose to only be told, or not to check at all. After `bash instalar.sh --voltar`, the version you left doesn't come back by itself. To update the Flatpak, download the new `camada-android.flatpak` and open it: it installs over the old one. The Flatpak and copies not installed by `instalar.sh` only show a notice, and starting the game without the launcher doesn't update.
+**Updates:** when the launcher opens, it downloads a newer published version in the background, checks its signature, its SHA-256 and that it runs, and swaps it in. A version that isn't signed yet waits. It never swaps while Roblox is open, and a failed download changes nothing. In the settings you can choose to only be told, or not to check at all. After `bash instalar.sh --voltar`, the version you left doesn't come back by itself. To update the Flatpak, download the new `camada-android.flatpak` and open it: it installs over the old one. The Flatpak and copies not installed by `instalar.sh` only show a notice, and starting the game without the launcher doesn't update.
 
 | Key | In the game |
 |---|---|
