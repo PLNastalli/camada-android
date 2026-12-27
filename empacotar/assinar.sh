@@ -6,13 +6,16 @@
 set -euo pipefail; P="$(dirname "$(readlink -f "$0")")"; REPO=PLNastalli/camada-android; C="${CAMADA_CHAVE:-$HOME/.config/camada-assinatura/chave.pem}"; D="$P/assinatura.der"
 command -v openssl >/dev/null || { echo "Instale o openssl primeiro."; exit 1; }
 if [ "${1:-}" = chave ]; then
-  [ ! -e "$C" ] || { echo "Já existe uma chave em $C; nada foi mudado."; exit 1; }
-  umask 077; mkdir -p "$(dirname "$C")"; openssl req -x509 -newkey rsa:4096 -sha256 -days 36500 -subj "/CN=camada-android" -keyout "$C" -outform DER -out "$D.novo"; chmod 644 "$D.novo"; mv "$D.novo" "$D"
+  # um arquivo vazio é sobra de uma tentativa em que a senha foi recusada
+  [ ! -s "$C" ] || { echo "Já existe uma chave em $C; nada foi mudado."; exit 1; }
+  umask 077; mkdir -p "$(dirname "$C")"; trap 'rm -f "$C.novo" "$D.novo"' EXIT
+  openssl req -x509 -newkey rsa:4096 -sha256 -days 36500 -subj "/CN=camada-android" -keyout "$C.novo" -outform DER -out "$D.novo" && [ -s "$C.novo" ] && [ -s "$D.novo" ] || { echo "A chave não foi criada e nada foi mudado. Rode de novo e use a mesma senha nas duas vezes, com 4 letras ou mais."; exit 1; }
+  chmod 644 "$D.novo"; mv "$C.novo" "$C"; mv "$D.novo" "$D"
   I="$P/../instalar.sh"; sed -i "s|^DONO=\"[^\"]*\"|DONO=\"$(base64 -w0 "$D")\"|" "$I"; chmod 755 "$I"
   echo "Chave criada em $C. Faça uma cópia dela em outro lugar e envie só o empacotar/assinatura.der e o instalar.sh para o repositório."; exit
 fi
 [[ "${1:-}" =~ ^v[0-9]+(\.[0-9]+)+$ ]] || { echo "uso: $0 chave | vX.Y.Z"; exit 2; }
-[ -s "$D" ] && [ -r "$C" ] || { echo "Crie a chave primeiro: $0 chave"; exit 1; }
+[ -s "$D" ] && [ -s "$C" ] || { echo "Crie a chave primeiro: $0 chave"; exit 1; }
 T="$(mktemp -d)"; trap 'rm -rf --one-file-system "$T"' EXIT; U="https://github.com/$REPO/releases/download/$1"
 curl -fsSL --proto '=https' "$U/SHA256SUMS" -o "$T/SHA256SUMS"
 grep -qxF "# versao $1" "$T/SHA256SUMS" || { echo "A lista da $1 não diz a versão (ela é anterior à assinatura); nada foi assinado."; exit 1; }
