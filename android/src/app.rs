@@ -93,6 +93,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
     n!(&ga("onContentRectChangedNative"), act; h => i64, 0 => c_int, 0 => c_int, w => c_int, hh => c_int; ());
     n!(&ga("onWindowFocusChangedNative"), act; h => i64, 1 => u8; ());
     println!("[6] superfície entregue ao motor ({w}x{hh})");
+    if std::env::var_os("CAMADA_TELA_CHEIA").is_some() { janela::tela_cheia() } crate::plugins::avisar("sessao", "{\"evento\":\"sessao\",\"estado\":\"abriu\"}");
     use std::io::Write; let _ = std::io::stdout().flush();
     let t0 = std::time::Instant::now(); let (mut mx, mut my) = (0f32, 0f32); let mut salvo = t0; let mut pintado = t0; let mut mudou: Option<std::time::Instant> = None; let mut caixa: Option<(i64, String, bool, janela::Caixa)> = None; let mut preso = false;
     let f = |m: &str| nat(m).unwrap_or(0);
@@ -104,6 +105,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
         // FPS real a cada 5 s em dados/fps.log (recomeça a cada execução, no máximo 2 h)
         if medida.0.elapsed().as_secs() >= 5 && medida.2 < 1440 { use std::io::Write; let q = crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst); let p = format!("{}/fps.log", d.data);
             if let Ok(mut a) = std::fs::OpenOptions::new().create(true).write(true).append(medida.2 > 0).truncate(medida.2 == 0).open(p) { let _ = writeln!(a, "{:5} s  {:.0} FPS", t0.elapsed().as_secs(), (q - medida.1) as f32 / medida.0.elapsed().as_secs_f32()); }
+            crate::plugins::avisar("fps", &format!("{{\"evento\":\"fps\",\"fps\":{:.0}}}", (q - medida.1) as f32 / medida.0.elapsed().as_secs_f32()));
             medida = (std::time::Instant::now(), q, medida.2 + 1) }
         android::poll_once(4, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
         if segundos.is_some_and(|s| t0.elapsed().as_secs() >= s) { web::fechar(); web::salvar(); println!("[7] tempo de teste encerrado; {:.0} FPS nos últimos segundos", (crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) - marca.0) as f32 / marca.1.elapsed().as_secs_f32()); return }
@@ -117,14 +119,14 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
             Pedido::Web(u, t) => web::abrir(&u, &t), Pedido::WebMuda(u, t, v) => web::mudar(u, t, v), Pedido::WebFim => web::fechar(), Pedido::Sessao => web::salvar(),
             Pedido::WebJs(t) => { n!(&format!("{WV}.signalJavascriptCallback"), class(WV); s(&t) => R; ()); }
             Pedido::WebSaiu(id) => if web::saiu_janela(id) { eprintln!("[web] janela fechada pelo usuário"); bus::publicar(&wv("getProtocolName"), &wv("getHandleWindowCloseId"), "{}") },
-            Pedido::Link(u) => { link = Some(u); janela::chamar() } Pedido::Permissao(m, p) => { println!("[permissões] {m} {p:?}"); bus::resposta("PermissionsProtocol", m, &web::permissao(m, &p)) }
+            Pedido::Chamar => janela::chamar(), Pedido::Link(u) => { link = Some(u); janela::chamar() } Pedido::Permissao(m, p) => { println!("[permissões] {m} {p:?}"); bus::resposta("PermissionsProtocol", m, &web::permissao(m, &p)) }
             Pedido::Fechar => { web::fechar(); web::salvar(); return } Pedido::Reiniciar => {} } }
         // só encaminha entrada depois que o motor desenhou algo
         if !pronto { pronto = crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) > 0; if pronto { janela::mostrar_cursor(false) } }
         if link.is_some() && PRONTO.load(std::sync::atomic::Ordering::SeqCst) { abrir_link(&link.take().unwrap()) }
         if pronto { for c in controles.ler(foco) { controle(c) } }
-        // 30 s desenhando: a versão do Roblox serve (a volta automática de versão usa isto)
-        if !boa && t0.elapsed().as_secs() >= 30 && crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) > 100 { boa = true; let _ = std::fs::write(format!("{}/versao-boa", d.data), versao()); }
+        // 10 s desenhando: a versão do Roblox serve (a volta automática de versão usa isto)
+        if !boa && t0.elapsed().as_secs() >= 10 && crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) > 100 { boa = true; let _ = std::fs::write(format!("{}/versao-boa", d.data), versao()); }
         let trava = pronto && lk != 0 && { let f: unsafe extern "C" fn(P, R) -> u8 = std::mem::transmute(lk); f(e, ci) != 0 };
         if trava != preso { preso = trava; janela::prender(trava); if trava { janela::centro() } }
         // arrastar a borda gera muitos tamanhos: espera parar. O motor só refaz o quadro principal quando recebe a superfície de novo, como numa rotação de tela
@@ -134,22 +136,24 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
             n!(&ga("onContentRectChangedNative"), act; h => i64, 0 => c_int, 0 => c_int, w => c_int, hh => c_int; ()); n!(&ga("onConfigurationChangedNative"), act; h => i64, config() => R; ()); }
         // redesenha a caixa de texto: o conteúdo se perde se a janela sair da tela
         if let Some((_, b, _, c)) = &caixa { if pintado.elapsed().as_millis() >= 250 { pintado = std::time::Instant::now(); janela::editar(Some(c), b) } }
-        for ev in janela::eventos() { 
+        let z = janela::escala(); for ev in janela::eventos() {
             match ev {
                 Ev::Close => { n!(&ga("onPauseNative"), act; h => i64; ()); web::fechar(); web::salvar(); println!("[7] janela fechada"); return }
                 Ev::Size(..) => mudou = Some(std::time::Instant::now()),
                 Ev::Focus(on) => { foco = on; n!(&ga("onWindowFocusChangedNative"), act; h => i64, on as u8 => u8; ()); }
                 _ if !pronto => {}
-                Ev::Move(x, y) => { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); let (x, y) = (x as f32, y as f32);
-                    if preso { let (w, h) = android::size(); let (cx, cy) = ((w / 2) as f32, (h / 2) as f32); if (x, y) != (cx, cy) { if !janela::bruto() { f(e, ci, cx, cy, x - cx, y - cy) } janela::centro(); } (mx, my) = (cx, cy) }
+                Ev::Move(x, y) => { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); let (x, y) = (x as f32 / z, y as f32 / z);
+                    if preso { let (w, h) = android::size(); let (cx, cy) = ((w / 2) as f32 / z, (h / 2) as f32 / z); if (x, y) != (cx, cy) { if !janela::bruto() { f(e, ci, cx, cy, x - cx, y - cy) } janela::centro(); } (mx, my) = (cx, cy) }
                     else { f(e, ci, x, y, x - mx, y - my); (mx, my) = (x, y) } }
                 // ponteiro preso: só o deslocamento (Wayland ou mouse bruto no X11)
-                Ev::Rel(dx, dy) => if preso { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); let (w, h) = android::size(); (mx, my) = ((w / 2) as f32, (h / 2) as f32); f(e, ci, mx, my, dx, dy) },
+                Ev::Rel(dx, dy) => if preso { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); let (w, h) = android::size(); (mx, my) = ((w / 2) as f32 / z, (h / 2) as f32 / z); f(e, ci, mx, my, dx, dy) },
+                Ev::Toque(id, x, y, est) => { let (w, h) = android::size(); n!(&format!("{IN}.nativePassInput"), class(IN); id => c_int, x / z => f32, y / z => f32, est => c_int, (w as f32 / z) as c_int => c_int, (h as f32 / z) as c_int => c_int; ()); }
                 Ev::Button { down, b, x, y } => match b {
-                    4 | 5 => if down { let f: unsafe extern "C" fn(P, R, f32, f32, f32) = std::mem::transmute(wh); f(e, ci, x as f32, y as f32, if b == 4 { 1.0 } else { -1.0 }) },
+                    4 | 5 => if down { let f: unsafe extern "C" fn(P, R, f32, f32, f32) = std::mem::transmute(wh); f(e, ci, x as f32 / z, y as f32 / z, if b == 4 { 1.0 } else { -1.0 }) },
                     1..=3 => { // Android: 1 = esquerdo, 2 = direito, 4 = meio; o app passa (botão - 1)
-                        let f: unsafe extern "C" fn(P, R, f32, f32, u8, c_int) = std::mem::transmute(bt); f(e, ci, x as f32, y as f32, down as u8, [0, 3, 1][b as usize - 1]) }
+                        let f: unsafe extern "C" fn(P, R, f32, f32, u8, c_int) = std::mem::transmute(bt); f(e, ci, x as f32 / z, y as f32 / z, down as u8, [0, 3, 1][b as usize - 1]) }
                     _ => {} },
+                Ev::Key { sym: 0xffc8, down, rep, .. } => if down && !rep { janela::tela_cheia() },
                 Ev::Key { down, sym, scan, rep, text, state } => {
                     if let Some((id, buf, manual, c)) = &mut caixa { if down { if texto(*id, buf, *manual, sym, &text, state) { caixa = None; janela::editar(None, "") } else { janela::editar(Some(c), buf) } } continue }
                     let k = tecla(sym); if k != 0 { let f: unsafe extern "C" fn(P, R, u8, c_int, c_int, u8) = std::mem::transmute(key); f(e, cg, down as u8, scan, k, rep as u8) } }

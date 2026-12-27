@@ -21,10 +21,13 @@ fn argumentos(ler: &[PathBuf], gravar: &Path) -> Vec<String> {
 /// Reabre o programa dentro do isolamento. Só volta se não for possível.
 pub fn entrar(ler: &[PathBuf], gravar: &Path, args: &[String]) {
     let Ok(eu) = std::env::current_exe() else { return }; let mut l = ler.to_vec(); l.push(eu.clone()); let a = argumentos(&l, gravar);
+    crate::plugins::iniciar(&crate::pacote::base()); gamemode();
     let prova = Command::new("bwrap").args(&a).arg("/bin/true").stdout(Stdio::null()).stderr(Stdio::piped()).output();
     let e = match prova { Err(_) => "o bwrap não está instalado (pacote bubblewrap)".to_string(), Ok(o) if !o.status.success() => format!("o bwrap falhou: {}", String::from_utf8_lossy(&o.stderr).trim()), Ok(_) => Command::new("bwrap").args(&a).arg(&eu).args(args).exec().to_string() };
     eprintln!("AVISO: rodando SEM isolamento: {e}");
 }
+/// Feral GameMode, se instalado. O pedido vale para este processo e acaba com ele; precisa do D-Bus, então vem antes do isolamento. CAMADA_GAMEMODE=0 desliga.
+fn gamemode() { if std::env::var("CAMADA_GAMEMODE").is_ok_and(|v| v == "0") { return } use crate::c::*; unsafe { let l = dlopen(c"libgamemode.so.0".as_ptr(), 2); if l.is_null() { return } let p = dlsym(l, c"real_gamemode_request_start".as_ptr()); if p.is_null() { return } let f: unsafe extern "C" fn() -> c_int = std::mem::transmute(p); println!("[gamemode] {}", if f() == 0 { "ligado" } else { "não respondeu" }) } }
 /// --testar-sandbox: tenta alcançar o que deveria estar fora do alcance.
 pub fn testar(dados: &str) -> i32 {
     let v = |n: &str| std::env::var(n).unwrap_or_default(); let (h, r) = (v("HOME"), v("XDG_RUNTIME_DIR")); let mut ruim = 0; let mut diz = |n: &str, ok: bool| { println!("[sandbox] {} {n}", if ok { "ok   " } else { ruim += 1; "FALHA" }) };

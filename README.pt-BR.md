@@ -27,8 +27,10 @@ Os pacotes de cada distribuição estão no [README em inglês](README.md#instal
 
 - **Funciona em uso real:** login com captcha, entrar em jogos, som, teclado e mouse.
 - **Funciona nas telas de login, falta testar em partidas longas:** Vulkan, Wayland nativo e isolamento.
+- **Contas:** `camada-android --perfil=NOME` abre outra conta com dados separados, inclusive ao mesmo tempo.
+- **F11** alterna a tela cheia, e a escala da interface segue a do sistema.
 - **Testado só de forma simulada:** controle, mouse bruto, links `roblox://` e presença no Discord.
-- **Nunca testado de verdade:** microfone, placas AMD e Intel.
+- **Nunca testado de verdade:** microfone, tela de toque, G-Sync/FreeSync, placas AMD e Intel.
 - **Não tem:** ARM64, HDR, câmera, vídeo e compras. O limite continua em 60 FPS.
 
 Não contorna anti-cheat, Play Integrity nem atestado de aparelho, e contribuições nesse sentido não serão aceitas.

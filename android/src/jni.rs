@@ -16,12 +16,16 @@ type E = P;
 type R = usize;
 /// Cria um objeto com uma referência local na thread atual, como o Java faz.
 pub fn new(class: &str, k: K) -> R {
-    for x in filhos(&k) { segura(x) } VIVOS.fetch_add(1, SeqCst); CRIADOS.fetch_add(1, SeqCst);
+    for x in filhos(&k) { segura(x) } VIVOS.fetch_add(1, SeqCst); CRIADOS.fetch_add(1, SeqCst); conta(class, &k, 1);
     let o = Box::into_raw(Box::new(O { class: class.into(), k: Mutex::new(k), f: Default::default(), rc: AtomicI64::new(1), lixo: AtomicBool::new(false) })) as R;
     let _ = LOCAIS.try_with(|l| l.borrow_mut().v.push(o)); o
 }
 // ---- tempo de vida
 const FIXO: i64 = 1 << 40;
+/// CAMADA_OBJETOS=1: objetos vivos por classe, mostrados ao sair (para procurar vazamentos). Textos entram com o começo do conteúdo.
+static CLASSES: Mutex<Option<HashMap<String, i64>>> = Mutex::new(None);
+fn conta(c: &str, k: &K, n: i64) { static L: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); if *L.get_or_init(|| std::env::var_os("CAMADA_OBJETOS").is_some()) { let c = if let K::Str(t) = k { format!("{c} {:?}", t.to_string_lossy().chars().take(24).collect::<String>()) } else { c.to_string() }; *CLASSES.lock().unwrap().get_or_insert_default().entry(c).or_default() += n; } }
+pub fn mostra_classes() { if let Some(m) = &*CLASSES.lock().unwrap() { let mut v: Vec<_> = m.iter().filter(|x| *x.1 > 1).collect(); v.sort_by_key(|x| -x.1); for (c, n) in v.iter().take(25) { println!("     {n:6} {c}") } } }
 pub static VIVOS: AtomicI64 = AtomicI64::new(0);
 pub static CRIADOS: AtomicI64 = AtomicI64::new(0);
 /// Referências locais da thread. `marca` é onde começa o quadro atual; `pilha` guarda as marcas de PushLocalFrame.
@@ -41,10 +45,13 @@ fn descarta(o: R, x: &O) {
     let mut velhos = vec![]; { let mut q = Q.lock().unwrap(); q.push_back((std::time::Instant::now(), o)); while velhos.len() < 64 && q.front().is_some_and(|e| e.0.elapsed().as_millis() >= CARENCIA) { velhos.push(q.pop_front().unwrap().1) } }
     for o in velhos { let x = obj(o).unwrap();
         if x.rc.load(SeqCst) > 0 { x.lixo.store(false, SeqCst); if x.rc.load(SeqCst) == 0 { descarta(o, x) } continue }
-        let x = unsafe { Box::from_raw(o as *mut O) }; VIVOS.fetch_sub(1, SeqCst); for c in filhos(&x.k.lock().unwrap()) { solta(c) } for v in x.f.lock().unwrap().values() { if let V::L(c) = v { solta(*c) } } }
+        let x = unsafe { Box::from_raw(o as *mut O) }; VIVOS.fetch_sub(1, SeqCst); conta(&x.class, &x.k.lock().unwrap(), -1); for c in filhos(&x.k.lock().unwrap()) { solta(c) } for v in x.f.lock().unwrap().values() { if let V::L(c) = v { solta(*c) } } }
 }
 const CARENCIA: u128 = if cfg!(test) { 20 } else { 2000 };
-fn local(o: R) -> R { if obj(o).is_some_and(|x| x.rc.load(SeqCst) < FIXO) { segura(o); let _ = LOCAIS.try_with(|l| l.borrow_mut().v.push(o)); } o }
+fn local(o: R) -> R { if obj(o).is_some_and(|x| x.rc.load(SeqCst) < FIXO) { segura(o);
+    let v = LOCAIS.try_with(|l| { let mut l = l.borrow_mut(); l.v.push(o); if l.marca == 0 && l.pilha.is_empty() && l.v.len() > TETO { l.v.drain(..TETO / 2).collect() } else { vec![] } }).unwrap_or_default(); for x in v { solta(x) } } o }
+/// Uma thread do motor que nunca volta para o Java não tem quadro que solte o que ela esquece (ex.: NativeTextBoxInfo). Passando disto, as mais antigas saem; o Android antigo já derrubava o app com 512.
+const TETO: usize = 16384;
 /// Tudo que é criado enquanto ele existe perde a referência local no fim, como na volta de um método nativo.
 pub struct Quadro { marca: usize, ini: usize }
 impl Quadro { pub fn novo() -> Quadro { LOCAIS.try_with(|l| { let mut l = l.borrow_mut(); let q = Quadro { marca: l.marca, ini: l.v.len() }; l.marca = q.ini; q }).unwrap_or_else(|_| Quadro { marca: 0, ini: usize::MAX }) } }
@@ -207,6 +214,7 @@ mod t { use super::*; #[test] fn assinatura() { assert_eq!(parse("(ILjava/lang/S
         let q = Quadro::novo(); let c = with("X", &[("f", V::L(b))]); assert_eq!(rc(b), 2); drop(q); assert_eq!(rc(c), 0);
         assert_eq!(rc(class("X")) / FIXO, 1);
         // carga: 200 mil objetos com filhos em várias rodadas; a memória tem de estabilizar
+        std::thread::spawn(|| { for _ in 0..50_000 { local(s("esquecido")); } LOCAIS.with(|l| assert!(l.borrow().v.len() <= TETO)); let _q = Quadro::novo(); for _ in 0..10 { local(s("x")); } LOCAIS.with(|l| assert!(l.borrow().marca > 0)) }).join().unwrap();
         let ini = VIVOS.load(SeqCst); for r in 0..20 { for _ in 0..10_000 { let _q = Quadro::novo(); let x = s("filho"); let _ = with("Pai", &[("f", V::L(x))]); } std::thread::sleep(std::time::Duration::from_millis(5)); let _ = r; }
         for _ in 0..4000 { let _q = Quadro::novo(); s("x"); std::thread::sleep(std::time::Duration::from_micros(20)); } let v = VIVOS.load(SeqCst) - ini; assert!(v < 60_000, "sobraram {v}");
     }).join().unwrap(); let _ = e; } } }

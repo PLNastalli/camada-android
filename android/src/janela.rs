@@ -23,7 +23,7 @@ pub fn dpy() -> P { DPY.load(SeqCst) as P }
 pub fn wayland() -> Option<(P, usize)> { wl::tela() }
 fn wid() -> W { WIN.xid.load(SeqCst) as W }
 #[derive(Debug, Clone, PartialEq)]
-pub enum Ev { Size(i32, i32), Key { down: bool, sym: u32, scan: i32, state: u32, rep: bool, text: String }, Button { down: bool, b: u32, x: i32, y: i32 }, Move(i32, i32), Rel(f32, f32), Focus(bool), Close }
+pub enum Ev { Size(i32, i32), Key { down: bool, sym: u32, scan: i32, state: u32, rep: bool, text: String }, Button { down: bool, b: u32, x: i32, y: i32 }, Move(i32, i32), Rel(f32, f32), /* id, x, y, 0 começo 1 movimento 2 fim */ Toque(i32, f32, f32, i32), Focus(bool), Close }
 
 /// Sem isto, qualquer erro do X11 (ex.: ler pixel de janela fora da tela) encerraria o jogo.
 unsafe extern "C" fn erro_x(_: D, e: *const u8) -> c_int { eprintln!("[janela] erro X11 ignorado: código {} pedido {}", *e.add(32), *e.add(33)); 0 }
@@ -35,7 +35,7 @@ pub unsafe fn abrir(w: i32, h: i32) -> Result<(), String> {
     let x = load().ok_or("libX11.so.6 não encontrada")?; (x.XInitThreads)(); (x.XSetErrorHandler)(erro_x as *const () as P);
     let d = (x.XOpenDisplay)(std::ptr::null()); if d.is_null() { return Err("não consegui abrir o servidor gráfico (DISPLAY)".into()) }
     let win = (x.XCreateSimpleWindow)(d, (x.XDefaultRootWindow)(d), 0, 0, w as u32, h as u32, 0, 0, 0);
-    (x.XStoreName)(d, win, c"Roblox (camada-android)".as_ptr());
+    { let t = std::ffi::CString::new(titulo()).unwrap(); (x.XStoreName)(d, win, t.as_ptr()); }
     // teclas, botões, movimento, tamanho, foco
     (x.XSelectInput)(d, win, 1 | 2 | 4 | 8 | 64 | 1 << 17 | 1 << 21);
     let mut a = (x.XInternAtom)(d, c"WM_DELETE_WINDOW".as_ptr(), 0); (x.XSetWMProtocols)(d, win, &mut a, 1);
@@ -64,6 +64,15 @@ unsafe fn iniciar_bruto() -> Option<Xi> { if !quer_bruto() { return None } let (
 pub fn bruto() -> bool { wl::ativo() || XI.get().is_some_and(|x| x.is_some()) }
 /// Traz a janela para a frente (link aberto pelo navegador). No Wayland o compositor não deixa sem um token.
 pub unsafe fn chamar() { if wl::ativo() { return } let x = dlopen(c"libX11.so.6".as_ptr(), 2); if x.is_null() { return } let p = dlsym(x, c"XRaiseWindow".as_ptr()); if !p.is_null() { let f: unsafe extern "C" fn(D, W) -> c_int = std::mem::transmute(p); f(dpy(), wid()); } }
+pub fn titulo() -> String { match std::env::var("CAMADA_PERFIL") { Ok(p) if !p.is_empty() => format!("Roblox (camada-android) - {p}"), _ => "Roblox (camada-android)".into() } }
+/// Escala da interface: CAMADA_ESCALA, a do Wayland ou a do X11 (Xft.dpi).
+pub fn escala() -> f32 { static F: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new(); let f = *F.get_or_init(|| std::env::var("CAMADA_ESCALA").ok()?.parse::<f32>().ok().filter(|e| (0.5..=4.0).contains(e))); if let Some(f) = f { return f } if wl::ativo() { return wl::escala() }
+    static X: std::sync::OnceLock<f32> = std::sync::OnceLock::new(); if dpy().is_null() { return 1.0 } *X.get_or_init(|| unsafe { let x = dlopen(c"libX11.so.6".as_ptr(), 2); if x.is_null() { return 1.0 } let p = dlsym(x, c"XGetDefault".as_ptr()); if p.is_null() { return 1.0 } let f: unsafe extern "C" fn(P, S, S) -> S = std::mem::transmute(p); let r = f(dpy(), c"Xft".as_ptr(), c"dpi".as_ptr()); if r.is_null() { return 1.0 } txt(r).trim().parse::<f32>().map_or(1.0, |d| (d / 96.0).clamp(0.5, 4.0)) }) }
+pub fn tem_toque() -> bool { wl::ativo() && wl::toque() }
+/// Alterna a tela cheia (F11). É em tela cheia que o G-Sync/FreeSync costuma entrar em ação.
+pub unsafe fn tela_cheia() { if wl::ativo() { return wl::tela_cheia() } let x = dlopen(c"libX11.so.6".as_ptr(), 2); if x.is_null() { return } macro_rules! g { ($n:literal, ($($t:ty),*) -> $r:ty) => {{ let p = dlsym(x, $n.as_ptr()); if p.is_null() { return } std::mem::transmute::<P, unsafe extern "C" fn($($t),*) -> $r>(p) }} }
+    let at = |n: &std::ffi::CStr| -> Option<c_long> { let p = dlsym(x, c"XInternAtom".as_ptr()); if p.is_null() { return None } let f: unsafe extern "C" fn(D, S, c_int) -> c_long = std::mem::transmute(p); Some(f(dpy(), n.as_ptr(), 0)) }; let (Some(st), Some(fs)) = (at(c"_NET_WM_STATE"), at(c"_NET_WM_STATE_FULLSCREEN")) else { return };
+    let mut e = [0i64; 24]; e[0] = 33; e[4] = wid() as i64; e[5] = st; *(e.as_mut_ptr() as *mut i32).add(12) = 32; e[7] = 2; e[8] = fs; e[10] = 1; let r = g!(c"XDefaultRootWindow", (D) -> W)(dpy()); g!(c"XSendEvent", (D, W, c_int, c_long, *mut i64) -> c_int)(dpy(), r, 0, 0x180000, e.as_mut_ptr()); g!(c"XFlush", (D) -> c_int)(dpy()); }
 /// Prende (ou solta) o ponteiro no centro da janela, para a câmera.
 pub unsafe fn prender(on: bool) { if wl::ativo() { return wl::prender(on) } let Some(x) = LX.get() else { return }; if on { XI.get_or_init(|| iniciar_bruto()); }
     if on { (x.XGrabPointer)(dpy(), wid(), 1, 4 | 8 | 64, 1, 1, wid(), CUR.load(SeqCst) as c_long, 0); } else { (x.XUngrabPointer)(dpy(), 0); } (x.XFlush)(dpy()); }

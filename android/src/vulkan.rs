@@ -47,13 +47,17 @@ unsafe extern "C" fn capacidades(g: usize, s: u64, o: *mut [U; 13]) -> c_int {
     PLACA.store(g, SeqCst); let r = f!(c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", (usize, u64, *mut [U; 13]) -> c_int)(g, s, o);
     if r == 0 { let c = &mut *o; if c[2] == !0 { let (w, h) = crate::android::size(); c[2] = w as U; c[3] = h as U; } } r
 }
+/// Ordem de preferência: immediate = 0, mailbox = 1, fifo = 2, fifo relaxed = 3. O fifo sempre existe.
+fn modos(m: Option<&str>, vsync: bool) -> &'static [U] { match m.map(|m| m.to_ascii_lowercase()).as_deref() { Some("immediate") => &[0, 1], Some("mailbox") => &[1, 0], Some("fifo") => &[2], Some("fifo-relaxed") => &[3, 2], _ => if vsync { &[2] } else { &[1, 0] } } }
 #[repr(C)] #[derive(Clone, Copy)] struct Cadeia { t: U, next: P, flags: U, sup: u64, min: U, fmt: U, cor: U, w: U, h: U, cam: U, uso: U, modo: U, nq: U, q: P, giro: U, alfa: U, apres: U, corta: U, velha: u64 }
 unsafe extern "C" fn criar_cadeia(d: usize, c: *const Cadeia, a: P, o: *mut u64) -> c_int {
     let mut c = *c; let g = PLACA.load(SeqCst);
     if g != 0 { let mut k = [0; 13]; capacidades(g, c.sup, &mut k); if k[11] & c.alfa == 0 { c.alfa = k[11] & k[11].wrapping_neg() } if k[9] & c.giro == 0 { c.giro = k[10] }
         // sem vsync quem marca o ritmo é o limite de FPS do próprio Roblox; CAMADA_VSYNC=1 devolve o vsync
-        if c.apres == 2 && !std::env::var("CAMADA_VSYNC").is_ok_and(|v| v == "1") { let mut m = [0; 16]; let mut n = 16; f!(c"vkGetPhysicalDeviceSurfacePresentModesKHR", (usize, u64, *mut U, *mut U) -> c_int)(g, c.sup, &mut n, m.as_mut_ptr());
-            if let Some(x) = [1, 0].into_iter().find(|x| m[..n as usize].contains(x)) { c.apres = x; if x == 1 && (k[1] == 0 || k[1] >= 3) { c.min = c.min.max(3) } } } }
+        let (ap, vs) = (std::env::var("CAMADA_APRESENTACAO").ok(), std::env::var("CAMADA_VSYNC").is_ok_and(|v| v == "1")); let quer = modos(ap.as_deref(), vs);
+        // o motor às vezes já pede immediate; uma escolha do usuário vale sempre
+        if ap.is_some() || vs || c.apres == 2 { let mut m = [0; 16]; let mut n = 16; f!(c"vkGetPhysicalDeviceSurfacePresentModesKHR", (usize, u64, *mut U, *mut U) -> c_int)(g, c.sup, &mut n, m.as_mut_ptr());
+            if let Some(x) = quer.iter().copied().find(|x| m[..n as usize].contains(x)) { c.apres = x; if x == 1 && (k[1] == 0 || k[1] >= 3) { c.min = c.min.max(3) } } } }
     let r = do_dev(c"vkCreateSwapchainKHR", d).map_or(-7, |p| std::mem::transmute::<usize, unsafe extern "C" fn(usize, *const Cadeia, P, *mut u64) -> c_int>(p)(d, &c, a, o));
     println!("[vulkan] swapchain {}x{} com {} imagens, {}: {r}", c.w, c.h, c.min, ["sem vsync (immediate)", "sem vsync (mailbox)", "vsync", "vsync frouxo"].get(c.apres as usize).unwrap_or(&"?")); r
 }
