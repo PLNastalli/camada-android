@@ -22,6 +22,8 @@ jobs:
           mkdir -p ~/.ssh ~/Downloads /var/tmp/t/vazio # fora da pasta pessoal, que precisa aparecer vazia
           cp README.md android/target/x86_64-unknown-linux-gnu/release/camada-android /var/tmp/t/
           CAMADA_ASSETS=/var/tmp/t/vazio CAMADA_DADOS=/var/tmp/t/dados /var/tmp/t/camada-android --testar-sandbox /var/tmp/t/README.md
+      - name: proteção contra trapaças
+        run: ./conferir-protecao.sh android/target/x86_64-unknown-linux-gnu/release/camada-android
       - run: mkdir saida && cp android/target/x86_64-unknown-linux-gnu/release/camada-android saida/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: motor, path: saida }
@@ -100,6 +102,10 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { path: saida, merge-multiple: true, pattern: "{camada-android,flatpak}" }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { path: codigo }
+      - name: sem a proteção contra trapaças, nada é publicado
+        run: chmod +x saida/camada-android && codigo/conferir-protecao.sh saida/camada-android
       - run: cd saida && sha256sum camada-android camada-launcher camada-android-x86_64.AppImage camada-android.flatpak > SHA256SUMS && cat SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" saida/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
         env: { GH_TOKEN: "${{ github.token }}" }
