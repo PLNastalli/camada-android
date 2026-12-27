@@ -59,6 +59,18 @@ unsafe extern "C" fn m_try(m: P) -> c_int { fix(m); pthread_mutex_trylock(m) }
 unsafe extern "C" fn m_unlock(m: P) -> c_int { fix(m); pthread_mutex_unlock(m) }
 unsafe extern "C" fn c_wait(c: P, m: P) -> c_int { fix(m); pthread_cond_wait(c, m) }
 unsafe extern "C" fn c_twait(c: P, m: P, t: P) -> c_int { fix(m); pthread_cond_timedwait(c, m, t) }
+// ---- memória: o motor tem alocador próprio e pede blocos grandes direto ao sistema. Ao entrar num jogo são gigabytes de páginas de 4 KB,
+// uma falta de página para cada; com páginas de 2 MB são centenas de vezes menos. Só vale onde o sistema permite. CAMADA_PAGINAS=0 desliga.
+extern "C" { fn madvise(p: P, n: usize, c: c_int) -> c_int; }
+fn paginas() -> bool { static L: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *L.get_or_init(|| !std::env::var("CAMADA_PAGINAS").is_ok_and(|v| v == "0")) }
+/// O alocador do motor (mimalloc) desliga as páginas grandes do processo inteiro, para poupar memória em celular (PR_SET_THP_DISABLE = 41). Num PC isso só atrasa o carregamento.
+unsafe extern "C" fn b_prctl(op: c_int, a: usize, b: usize, c: usize, d: usize) -> c_int { if op == 41 && a != 0 && paginas() { return 0 } syscall(157, op as usize, a, b, c, d) as c_int }
+unsafe extern "C" fn b_mmap(a: P, n: usize, prot: c_int, fl: c_int, fd: c_int, off: i64) -> P {
+    let p = mmap(a, n, prot, fl, fd, off);
+    // só memória comum (privada e anônima), sem endereço imposto, sem execução e sem ser pilha
+    if n >= 2 << 20 && p as isize != -1 && a.is_null() && fl & 0x22 == 0x22 && fl & 0x20110 == 0 && prot & 4 == 0 && paginas() { let e = *__errno_location(); madvise(p, n, 14); *__errno_location() = e; }
+    p
+}
 // ---- sem_t tem 16 bytes (glibc: 32)
 unsafe extern "C" fn sem_init(s: *const AtomicU32, _: c_int, v: u32) -> c_int { (*s).store(v, SeqCst); 0 }
 unsafe extern "C" fn sem_ok(_: P) -> c_int { 0 }
@@ -186,7 +198,7 @@ pub unsafe fn get(n: &str) -> Option<usize> {
         "sigaction" => b_sigaction, "sigemptyset" => b_empty, "sigfillset" => b_fill, "pthread_sigmask" => b_sigmask,
         "pthread_mutex_lock" => m_lock, "pthread_mutex_trylock" => m_try, "pthread_mutex_unlock" => m_unlock, "pthread_cond_wait" => c_wait, "pthread_cond_timedwait" => c_twait,
         "sem_init" => sem_init, "sem_destroy" => sem_ok, "sem_post" => sem_post, "sem_wait" => sem_wait,
-        "sysconf" => b_sysconf, "getaddrinfo" => b_gai, "freeaddrinfo" => b_fai, "getnameinfo" => b_gni, "gai_strerror" => b_gaistr,
+        "mmap" => b_mmap, "prctl" => b_prctl, "sysconf" => b_sysconf, "getaddrinfo" => b_gai, "freeaddrinfo" => b_fai, "getnameinfo" => b_gni, "gai_strerror" => b_gaistr,
         "fwrite" => b_fwrite, "__fwrite_chk" => b_fwrite_chk, "__fread_chk" => b_fread_chk, "fputs" => b_fputs, "fputc" => b_fputc,
         "__strlen_chk" => strlen_chk, "__strchr_chk" => strchr_chk, "__strncpy_chk2" => strncpy2,
         "__FD_SET_chk" => fdset, "__FD_CLR_chk" => fdclr, "__FD_ISSET_chk" => fdisset, "__sendto_chk" => sendto_chk, "__write_chk" => write_chk,

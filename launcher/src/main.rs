@@ -28,6 +28,7 @@ struct Launcher {
     achados: Vec<Jogo>, buscando: bool, busca: Entity<Campo>, nova: Entity<Campo>, jogando: Vec<Jogando>, aviso: Option<SharedString>, serie: usize, gpus: Vec<(String, String)>, monitores: Vec<(String, String)>, plugins: Vec<Plugin>, atualizacao: Option<String>, sair: bool, ocupado: bool, fonte: SharedString,
 }
 
+const ABERTO: &str = "O Roblox já está aberto nesta conta, em outra janela. Clique em Jogar de novo para fechar e abrir outra vez.";
 impl Launcher {
     fn novo(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let eu = cx.entity().downgrade(); let eu2 = eu.clone();
@@ -74,7 +75,10 @@ impl Launcher {
         self.nova.update(cx, |c, cx| c.limpar(cx)); self.contas = dados::contas(); if let Some(i) = self.contas.iter().position(|c| c.perfil == n) { self.escolher(i, cx) } self.avisar("Conta criada. Clique em Jogar para entrar nela.", cx);
     }
     fn jogar(&mut self, link: Option<String>, cx: &mut Context<Self>) {
-        let p = self.conta().perfil.clone(); self.sobre = Sobre::Nada; let ja = self.jogando.iter().any(|j| j.perfil == p); if ja && link.is_none() { return self.avisar("O Roblox já está aberto nesta conta.", cx) }
+        let p = self.conta().perfil.clone(); self.sobre = Sobre::Nada; let pasta = self.conta().pasta();
+        // já aberto (mesmo que por outro launcher): avisa; clicar de novo com o aviso na tela fecha aquele e abre outro
+        let ja = dados::aberto(&pasta, ""); if ja && link.is_none() { if self.aviso.as_ref().is_none_or(|a| a != ABERTO) { return self.avisar(ABERTO, cx) }
+            self.avisar("Fechando o Roblox que estava aberto...", cx); return self.fundo(cx, move || dados::fechar(&pasta), |s, ok, cx| if ok { s.aviso = None; s.jogar(None, cx) } else { s.avisar("Ele não respondeu. Feche a janela do Roblox pela barra de tarefas.", cx) }) }
         match dados::jogar(&p, link.as_deref()) {
             Err(e) => self.avisar(e, cx),
             // com o jogo aberto, o processo novo só entrega o link e termina

@@ -42,10 +42,13 @@ pub fn fixo(o: R) -> R { if let Some(x) = obj(o) { x.rc.fetch_add(FIXO, SeqCst);
 fn descarta(o: R, x: &O) {
     static Q: Mutex<VecDeque<(std::time::Instant, R)>> = Mutex::new(VecDeque::new());
     if x.lixo.swap(true, SeqCst) { return }
-    let mut velhos = vec![]; { let mut q = Q.lock().unwrap(); q.push_back((std::time::Instant::now(), o)); while velhos.len() < 64 && q.front().is_some_and(|e| e.0.elapsed().as_millis() >= CARENCIA) { velhos.push(q.pop_front().unwrap().1) } }
+    // soltar um filho cai aqui de novo: sem esta marca, cada nível limpava mais 64 e uma fila grande estourava a pilha
+    thread_local! { static LIMPANDO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; } let dentro = LIMPANDO.replace(true);
+    let mut velhos = vec![]; { let mut q = Q.lock().unwrap(); q.push_back((std::time::Instant::now(), o)); while !dentro && velhos.len() < 64 && q.front().is_some_and(|e| e.0.elapsed().as_millis() >= CARENCIA) { velhos.push(q.pop_front().unwrap().1) } }
     for o in velhos { let x = obj(o).unwrap();
         if x.rc.load(SeqCst) > 0 { x.lixo.store(false, SeqCst); if x.rc.load(SeqCst) == 0 { descarta(o, x) } continue }
         let x = unsafe { Box::from_raw(o as *mut O) }; VIVOS.fetch_sub(1, SeqCst); conta(&x.class, &x.k.lock().unwrap(), -1); for c in filhos(&x.k.lock().unwrap()) { solta(c) } for v in x.f.lock().unwrap().values() { if let V::L(c) = v { solta(*c) } } }
+    LIMPANDO.set(dentro);
 }
 const CARENCIA: u128 = if cfg!(test) { 20 } else { 2000 };
 fn local(o: R) -> R { if obj(o).is_some_and(|x| x.rc.load(SeqCst) < FIXO) { segura(o);
