@@ -9,8 +9,12 @@ pub fn ativo() -> bool { !std::env::var("CAMADA_GRAFICOS").is_ok_and(|v| v.eq_ig
 unsafe fn real(n: &std::ffi::CStr) -> usize { lib().map_or(0, |l| dlsym(l as P, n.as_ptr()) as usize) }
 macro_rules! f { ($n:literal, ($($a:ty),*) -> $r:ty) => {{ static P: OnceLock<usize> = OnceLock::new(); std::mem::transmute::<usize, unsafe extern "C" fn($($a),*) -> $r>(*P.get_or_init(|| real($n))) }} }
 fn extensao() -> &'static std::ffi::CStr { if janela::wayland().is_some() { c"VK_KHR_wayland_surface" } else { c"VK_KHR_xlib_surface" } }
-/// Placa e superfície da última consulta: servem para saber o que a tela aceita ao criar a swapchain.
+/// Placa da última consulta: só vale enquanto nenhum dispositivo foi criado.
 static PLACA: AtomicUsize = AtomicUsize::new(0);
+/// (dispositivo, placa que o criou). Com duas placas no computador, a última consultada pode ser a outra.
+static DISPS: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(vec![]);
+fn placa_de(d: usize) -> usize { DISPS.lock().unwrap().iter().rev().find(|x| x.0 == d).map_or_else(|| PLACA.load(SeqCst), |x| x.1) }
+unsafe extern "C" fn criar_disp(g: usize, c: P, a: P, o: *mut usize) -> c_int { let r = f!(c"vkCreateDevice", (usize, P, P, *mut usize) -> c_int)(g, c, a, o); if r == 0 { let mut v = DISPS.lock().unwrap(); v.retain(|x| x.0 != *o); v.push((*o, g)) } r }
 static GIPA_DEV: AtomicUsize = AtomicUsize::new(0);
 
 /// VkExtensionProperties: nome[256] + versão. A extensão de janela do Linux aparece com o nome da do Android.
@@ -54,7 +58,7 @@ static CADEIA: AtomicU64 = AtomicU64::new(0);
 pub fn cadeia() -> Option<(c_int, c_int)> { let c = CADEIA.load(SeqCst); (c != 0).then_some(((c >> 32) as c_int, c as u32 as c_int)) }
 #[repr(C)] #[derive(Clone, Copy)] struct Cadeia { t: U, next: P, flags: U, sup: u64, min: U, fmt: U, cor: U, w: U, h: U, cam: U, uso: U, modo: U, nq: U, q: P, giro: U, alfa: U, apres: U, corta: U, velha: u64 }
 unsafe extern "C" fn criar_cadeia(d: usize, c: *const Cadeia, a: P, o: *mut u64) -> c_int {
-    let mut c = *c; let g = PLACA.load(SeqCst);
+    let mut c = *c; let g = placa_de(d);
     if g != 0 { let mut k = [0; 13]; capacidades(g, c.sup, &mut k); if k[12] & 3 == 3 { c.uso |= 3 /* copiar de e para: captura e medidor */ } if k[11] & c.alfa == 0 { c.alfa = k[11] & k[11].wrapping_neg() } if k[9] & c.giro == 0 { c.giro = k[10] }
         // sem vsync quem marca o ritmo é o limite de FPS do próprio Roblox; CAMADA_VSYNC=1 devolve o vsync
         let (ap, vs) = (std::env::var("CAMADA_APRESENTACAO").ok(), std::env::var("CAMADA_VSYNC").is_ok_and(|v| v == "1")); let quer = modos(ap.as_deref(), vs);
@@ -70,11 +74,11 @@ pub unsafe fn do_dev(n: &std::ffi::CStr, d: usize) -> Option<usize> { let p = f!
 /// (na AMD, a libvulkan_radeon.so). Um endereço guardado do dispositivo anterior derrubava o jogo na primeira imagem depois disso.
 unsafe fn da_placa(n: &std::ffi::CStr, d: usize) -> usize { if d == 0 { return real(n) } do_dev(n, d).unwrap_or_else(|| real(n)) }
 /// O motor vai desligar a placa: o que o medidor e a captura guardaram dela precisa sair antes.
-unsafe extern "C" fn destruir_disp(d: usize, a: P) { if d == 0 { return } crate::quadro::esquecer(d); let _ = GIPA_DEV.compare_exchange(d, 0, SeqCst, SeqCst); let p = da_placa(c"vkDestroyDevice", d); if p != 0 { std::mem::transmute::<usize, unsafe extern "C" fn(usize, P)>(p)(d, a) } }
+unsafe extern "C" fn destruir_disp(d: usize, a: P) { if d == 0 { return } crate::quadro::esquecer(d); DISPS.lock().unwrap().retain(|x| x.0 != d); let _ = GIPA_DEV.compare_exchange(d, 0, SeqCst, SeqCst); let p = da_placa(c"vkDestroyDevice", d); if p != 0 { std::mem::transmute::<usize, unsafe extern "C" fn(usize, P)>(p)(d, a) } }
 unsafe extern "C" fn apresentar(q: usize, i: P) -> c_int {
-    let p = da_placa(c"vkQueuePresentKHR", crate::quadro::dono(q).unwrap_or_else(|| GIPA_DEV.load(SeqCst)));
+    let d = crate::quadro::dono(q).unwrap_or_else(|| GIPA_DEV.load(SeqCst)); let p = da_placa(c"vkQueuePresentKHR", d);
     crate::painel::quadro(); crate::jogo::ritmo(); let r = match crate::quadro::vulkan(q, i) { Some(s) => crate::quadro::apresentar(p, q, i, s), None => std::mem::transmute::<usize, unsafe extern "C" fn(usize, P) -> c_int>(p)(q, i) };
-    if QUADROS.fetch_add(1, SeqCst) == 0 { let g = PLACA.load(SeqCst); let mut b = [0u8; 2048]; if g != 0 { f!(c"vkGetPhysicalDeviceProperties", (usize, *mut u8) -> ())(g, b.as_mut_ptr()) } let v = u32::from_le_bytes(b[..4].try_into().unwrap()); println!("[vulkan] primeiro quadro; GPU: {} / Vulkan {}.{}.{}", txt(b[20..].as_ptr() as S), v >> 22 & 127, v >> 12 & 1023, v & 4095) }
+    if QUADROS.fetch_add(1, SeqCst) == 0 { let g = placa_de(d); let mut b = [0u8; 2048]; if g != 0 { f!(c"vkGetPhysicalDeviceProperties", (usize, *mut u8) -> ())(g, b.as_mut_ptr()) } let v = u32::from_le_bytes(b[..4].try_into().unwrap()); println!("[vulkan] primeiro quadro; GPU: {} / Vulkan {}.{}.{}", txt(b[20..].as_ptr() as S), v >> 22 & 127, v >> 12 & 1023, v & 4095) }
     // VK_SUBOPTIMAL_KHR não é erro: o motor recria a swapchain quando recebe o novo tamanho da janela
     if r == 1000001003 { 0 } else { static E: AtomicU64 = AtomicU64::new(0); if r != 0 && E.fetch_add(1, SeqCst) < 5 { eprintln!("[vulkan] vkQueuePresentKHR: {r}") } r }
 }
@@ -103,19 +107,19 @@ fn antigo(v: &str) -> bool { crate::pacote::versao(v) < vec![2, 750] }
 unsafe fn teto(m: *mut u8) { let n = (*(m.add(HEAPS - 4) as *const U)).min(16) as usize; for i in 0..n { let h = m.add(HEAPS + i * 16) as *mut u64; if *(h.add(1) as *const U) & 1 != 0 && *h > TETO { static D: std::sync::Once = std::sync::Once::new(); D.call_once(|| println!("[vulkan] Roblox {}: informando 4 GB de memória de vídeo em vez de {} MB", crate::java::versao(), *h >> 20)); *h = TETO } } }
 unsafe extern "C" fn mem1(g: usize, m: *mut u8) { f!(c"vkGetPhysicalDeviceMemoryProperties", (usize, *mut u8) -> ())(g, m); teto(m) }
 unsafe extern "C" fn mem2(g: usize, m: *mut u8) { f!(c"vkGetPhysicalDeviceMemoryProperties2", (usize, *mut u8) -> ())(g, m); teto(m.add(16)) }
-static MEM: OnceLock<Vec<U>> = OnceLock::new();
-/// Propriedades de cada tipo de memória da placa em uso.
-pub fn memoria() -> &'static [U] { MEM.get_or_init(|| unsafe { let g = PLACA.load(SeqCst); if g == 0 { return vec![] } let mut b = [0u32; 160]; f!(c"vkGetPhysicalDeviceMemoryProperties", (usize, *mut U) -> ())(g, b.as_mut_ptr()); (0..b[0].min(32) as usize).map(|i| b[1 + i * 2]).collect() }) }
+/// Propriedades de cada tipo de memória da placa que criou o dispositivo.
+pub fn memoria(d: usize) -> Vec<U> { unsafe { let g = placa_de(d); if g == 0 { return vec![] } let mut b = [0u32; 160]; f!(c"vkGetPhysicalDeviceMemoryProperties", (usize, *mut U) -> ())(g, b.as_mut_ptr()); (0..b[0].min(32) as usize).map(|i| b[1 + i * 2]).collect() } }
 /// --gpus: uma por linha, nome e tipo separados por tabulação.
 pub unsafe fn listar() { if lib().is_none() { return } let c = Inst { t: 1, next: std::ptr::null_mut(), flags: 0, app: std::ptr::null_mut(), nl: 0, l: std::ptr::null(), ne: 0, e: std::ptr::null() }; let mut i = 0usize; if f!(c"vkCreateInstance", (*const Inst, P, *mut usize) -> c_int)(&c, std::ptr::null_mut(), &mut i) != 0 { return } let mut g = [0usize; 16]; let mut n = 16; f!(c"vkEnumeratePhysicalDevices", (usize, *mut U, *mut usize) -> c_int)(i, &mut n, g.as_mut_ptr());
     for x in &g[..n as usize] { let (nome, t) = ficha(*x); println!("{nome}\t{}", ["outra", "integrada", "dedicada", "virtual", "processador"].get(t as usize).unwrap_or(&"outra")) } }
 unsafe extern "C" fn gipa(i: usize, n: S) -> usize { let t = txt(n); if let Some(p) = nosso(&t) { return p } f!(c"vkGetInstanceProcAddr", (usize, S) -> usize)(i, n) }
 unsafe extern "C" fn gdpa(d: usize, n: S) -> usize { let t = txt(n); if let "vkCreateSwapchainKHR" | "vkQueuePresentKHR" | "vkAcquireNextImageKHR" | "vkAcquireNextImage2KHR" | "vkGetDeviceQueue" | "vkGetDeviceQueue2" | "vkDestroyDevice" = t.as_str() { GIPA_DEV.store(d, SeqCst); return nosso(&t).unwrap() } f!(c"vkGetDeviceProcAddr", (usize, S) -> usize)(d, n) }
 fn nosso(n: &str) -> Option<usize> { Some(match n { "vkGetInstanceProcAddr" => gipa as *const () as usize, "vkGetDeviceProcAddr" => gdpa as *const () as usize, "vkCreateInstance" => criar_inst as *const () as usize, "vkEnumerateInstanceExtensionProperties" => ext_inst as *const () as usize,
-    "vkCreateAndroidSurfaceKHR" => criar_sup as *const () as usize, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR" => capacidades as *const () as usize, "vkCreateSwapchainKHR" => criar_cadeia as *const () as usize, "vkQueuePresentKHR" => apresentar as *const () as usize, "vkAcquireNextImageKHR" => pegar as *const () as usize, "vkAcquireNextImage2KHR" => pegar2 as *const () as usize, "vkGetDeviceQueue" => fila1 as *const () as usize, "vkGetDeviceQueue2" => fila2 as *const () as usize, "vkDestroyDevice" => destruir_disp as *const () as usize, "vkEnumeratePhysicalDevices" => placas as *const () as usize,
+    "vkCreateAndroidSurfaceKHR" => criar_sup as *const () as usize, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR" => capacidades as *const () as usize, "vkCreateSwapchainKHR" => criar_cadeia as *const () as usize, "vkQueuePresentKHR" => apresentar as *const () as usize, "vkAcquireNextImageKHR" => pegar as *const () as usize, "vkAcquireNextImage2KHR" => pegar2 as *const () as usize, "vkGetDeviceQueue" => fila1 as *const () as usize, "vkGetDeviceQueue2" => fila2 as *const () as usize, "vkDestroyDevice" => destruir_disp as *const () as usize, "vkCreateDevice" => criar_disp as *const () as usize, "vkEnumeratePhysicalDevices" => placas as *const () as usize,
     "vkGetPhysicalDeviceMemoryProperties" if antigo(crate::java::versao()) => mem1 as *const () as usize, "vkGetPhysicalDeviceMemoryProperties2" | "vkGetPhysicalDeviceMemoryProperties2KHR" if antigo(crate::java::versao()) && unsafe { real(c"vkGetPhysicalDeviceMemoryProperties2") } != 0 => mem2 as *const () as usize, _ => return None }) }
 pub fn get(n: &str) -> Option<usize> { if !n.starts_with("vk") || !ativo() { return None } nosso(n).or_else(|| { let c = std::ffi::CString::new(n).ok()?; let p = unsafe { real(&c) }; (p != 0).then_some(p) }) }
 #[cfg(test)] mod t { use super::*; #[test] fn estruturas() { assert_eq!((std::mem::size_of::<Inst>(), std::mem::size_of::<Cadeia>(), std::mem::size_of::<SupX>()), (64, 104, 40)); assert_eq!((std::mem::offset_of!(Cadeia, alfa), std::mem::offset_of!(Cadeia, apres), std::mem::offset_of!(Cadeia, velha)), (84, 88, 96)); assert!(get("eglX").is_none()); assert_eq!((sem_aviso(1000001003), sem_aviso(0), sem_aviso(-1000001004), sem_aviso(2)), (0, 0, -1000001004, 2)); }
+    #[test] fn placa_do_dispositivo() { PLACA.store(5, SeqCst); DISPS.lock().unwrap().extend([(101, 7), (102, 8)]); assert_eq!((placa_de(101), placa_de(102), placa_de(103)), (7, 8, 5)); DISPS.lock().unwrap().retain(|x| x.0 != 101 && x.0 != 102); PLACA.store(0, SeqCst); }
     #[test] fn memoria_de_versao_antiga() { assert!(antigo("2.749.1427") && antigo("2.9") && !antigo("2.750.2046") && !antigo("2.751.1") && !antigo("3.1"));
         // três áreas: placa de 16 GB, memória do PC e a janela pequena da placa. Só a primeira muda
         let mut b = [0u64; 65]; let p = b.as_mut_ptr() as *mut u8; let gb = 17094934528u64; unsafe { *(p.add(HEAPS - 4) as *mut U) = 3; for (i, (t, m)) in [(gb, 1u32), (25101416448, 0), (224 << 20, 1), (gb, 1)].into_iter().enumerate() { let h = p.add(HEAPS + i * 16) as *mut u64; *h = t; *(h.add(1) as *mut U) = m }

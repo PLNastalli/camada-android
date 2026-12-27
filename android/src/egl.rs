@@ -23,6 +23,10 @@ unsafe extern "C" fn win_surface(d: P, c: P, _w: P, a: *const c_int) -> P {
     let s = f!(c"eglCreateWindowSurface", (P, P, usize, *const c_int) -> P)(d, c, match janela::wayland() { Some((_, s)) => janela_egl(s), None => WIN.xid.load(SeqCst) as usize }, a);
     if s.is_null() { eprintln!("[egl] eglCreateWindowSurface falhou: {:#x}", f!(c"eglGetError", () -> c_int)()) } else { println!("[egl] superfície criada") } s
 }
+/// Muda a cada contexto criado: os objetos do OpenGL de um contexto não existem no seguinte, mesmo que ele volte com o mesmo endereço.
+static CTXS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+pub fn contexto() -> usize { CTXS.load(SeqCst) }
+unsafe extern "C" fn contexto_novo(d: P, c: P, s: P, a: *const c_int) -> P { let r = f!(c"eglCreateContext", (P, P, P, *const c_int) -> P)(d, c, s, a); CTXS.fetch_add(1, SeqCst); r }
 static JEGL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 unsafe fn wegl(n: &std::ffi::CStr) -> usize { let l = dlopen(c"libwayland-egl.so.1".as_ptr(), 2); if l.is_null() { 0 } else { dlsym(l, n.as_ptr()) as usize } }
 unsafe fn janela_egl(s: usize) -> usize { let j = JEGL.load(SeqCst); if j != 0 { return j } let f = wegl(c"wl_egl_window_create"); if f == 0 { return 0 } let (w, h) = crate::android::size(); let j = std::mem::transmute::<usize, unsafe extern "C" fn(usize, c_int, c_int) -> usize>(f)(s, w, h); JEGL.store(j, SeqCst); j }
@@ -34,4 +38,4 @@ unsafe extern "C" fn swap(d: P, s: P) -> u32 {
 /// O motor pede vsync sempre. Sem ele, quem marca o ritmo é o limite de FPS do próprio Roblox. CAMADA_VSYNC=1 devolve o vsync.
 unsafe extern "C" fn interval(d: P, n: c_int) -> u32 { let v = std::env::var("CAMADA_VSYNC").is_ok_and(|v| v == "1"); f!(c"eglSwapInterval", (P, c_int) -> u32)(d, if v { n } else { 0 }) }
 unsafe extern "C" fn proc_addr(n: S) -> P { let s = txt(n); match get(&s) { Some(p) => p as P, None => f!(c"eglGetProcAddress", (S) -> P)(n) } }
-pub fn get(n: &str) -> Option<usize> { Some(match n { "eglGetDisplay" => get_display as *const () as usize, "eglChooseConfig" => choose as *const () as usize, "eglCreateWindowSurface" => win_surface as *const () as usize, "eglSwapBuffers" => swap as *const () as usize, "eglSwapInterval" => interval as *const () as usize, "eglGetProcAddress" => proc_addr as *const () as usize, _ => return None }) }
+pub fn get(n: &str) -> Option<usize> { Some(match n { "eglGetDisplay" => get_display as *const () as usize, "eglChooseConfig" => choose as *const () as usize, "eglCreateWindowSurface" => win_surface as *const () as usize, "eglCreateContext" => contexto_novo as *const () as usize, "eglSwapBuffers" => swap as *const () as usize, "eglSwapInterval" => interval as *const () as usize, "eglGetProcAddress" => proc_addr as *const () as usize, _ => return None }) }
