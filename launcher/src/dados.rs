@@ -1,0 +1,152 @@
+//! Arquivos da camada e consultas públicas do Roblox. Nada aqui lê cookies, e nenhuma consulta leva a sua sessão.
+use serde_json::Value;
+use std::{collections::BTreeMap, path::{Path, PathBuf}, process::{Command, Stdio}, time::{SystemTime, UNIX_EPOCH}};
+
+pub fn base() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")).join("camada-android")
+}
+/// O programa que roda o jogo: ao lado do launcher ou no PATH.
+pub fn motor() -> PathBuf {
+    if let Some(p) = std::env::var_os("CAMADA_MOTOR") { return p.into() }
+    let lado = std::env::current_exe().map(|e| e.with_file_name("camada-android")).unwrap_or_default();
+    if lado.exists() { lado } else { "camada-android".into() }
+}
+/// Executa o motor para uma tarefa curta. Ok: o que ele escreveu; Err: a mensagem de erro.
+pub fn pedir(args: &[&str]) -> Result<String, String> {
+    // um camada-android antigo não conhece estas opções e abriria o jogo: só vale o que veio junto com o launcher
+    let m = motor(); if m.is_relative() { return Err("Não encontrei o camada-android ao lado do launcher.".into()) }
+    let o = Command::new(m).args(args).stdin(Stdio::null()).output().map_err(|e| format!("Não encontrei o camada-android: {e}"))?;
+    let t = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    if o.status.success() { Ok(t(&o.stdout)) } else { Err(t(&o.stderr).lines().last().unwrap_or("falhou").trim_start_matches("erro: ").to_string()) }
+}
+
+// ---- ajustes.conf
+#[derive(Clone, Default)]
+pub struct Ajustes(pub BTreeMap<String, String>);
+impl Ajustes {
+    pub fn de(t: &str) -> Self { Ajustes(t.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().into(), v.trim().into())).collect()) }
+    pub fn ler() -> Self { Self::de(&std::fs::read_to_string(base().join("ajustes.conf")).unwrap_or_default()) }
+    pub fn texto(&self) -> String { self.0.iter().map(|(k, v)| format!("{k}={v}\n")).collect() }
+    pub fn gravar(&self) -> std::io::Result<()> {
+        let b = base(); std::fs::create_dir_all(&b)?; let n = b.join("ajustes.conf.novo");
+        std::fs::write(&n, self.texto())?; std::fs::rename(n, b.join("ajustes.conf"))
+    }
+    pub fn valor(&self, k: &str, padrao: &str) -> String { self.0.get(k).filter(|v| !v.is_empty()).cloned().unwrap_or(padrao.into()) }
+}
+
+// ---- contas
+#[derive(Clone, PartialEq, Debug)]
+pub struct Conta { pub perfil: String, pub nome: String, pub usuario: String, pub id: u64 }
+impl Conta {
+    pub fn pasta(&self) -> PathBuf { if self.perfil == "principal" { base().join("dados") } else { base().join("perfis").join(&self.perfil) } }
+    pub fn rotulo(&self) -> String { if self.nome.is_empty() { self.perfil.clone() } else { self.nome.clone() } }
+}
+fn conta(perfil: &str) -> Conta {
+    let mut c = Conta { perfil: perfil.into(), nome: String::new(), usuario: String::new(), id: 0 };
+    // sem cookies não há sessão, mesmo que o nome tenha ficado guardado
+    let p = c.pasta(); if std::fs::metadata(p.join("cookies")).map_or(0, |m| m.len()) == 0 { return c }
+    let j: Value = std::fs::read(p.join("usuario.json")).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+    let t = |k: &str| j[k].as_str().unwrap_or_default().to_string();
+    c.usuario = t("username"); c.nome = t("displayName"); if c.nome.is_empty() { c.nome = c.usuario.clone() }
+    c.id = j["userId"].as_u64().or_else(|| j["userId"].as_str()?.parse().ok()).unwrap_or(0); c
+}
+pub fn contas() -> Vec<Conta> {
+    let mut v = vec![conta("principal")];
+    let mut n: Vec<String> = std::fs::read_dir(base().join("perfis")).map(|d| d.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| nome_ok(n)).collect()).unwrap_or_default();
+    n.sort(); v.extend(n.iter().map(|n| conta(n))); v
+}
+pub fn nome_ok(n: &str) -> bool { !n.is_empty() && n.len() <= 32 && n != "principal" && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
+pub fn roblox() -> Option<String> {
+    let num = |v: &str| v.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    let mut v: Vec<String> = std::fs::read_dir(base().join("roblox")).ok()?.flatten().filter(|e| e.path().join("libroblox.so").exists()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    v.sort_by_key(|x| num(x)); v.pop()
+}
+
+// ---- jogos
+#[derive(Clone, Default, Debug)]
+pub struct Jogo { pub lugar: u64, pub universo: u64, pub nome: String, pub jogando: u64, pub capa: Option<PathBuf>, pub ultima: u64, pub segundos: u64 }
+pub fn agora() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+/// "lugar última-vez segundos", escrito pelo motor.
+pub fn recentes(t: &str) -> Vec<Jogo> {
+    t.lines().filter_map(|l| { let v: Vec<u64> = l.split(' ').map_while(|x| x.parse().ok()).collect(); (v.len() == 3).then(|| Jogo { lugar: v[0], ultima: v[1], segundos: v[2], ..Default::default() }) }).collect()
+}
+fn curl(url: &str) -> Option<Vec<u8>> {
+    let o = Command::new("curl").args(["-q", "-sfL", "--proto", "=https", "--proto-redir", "=https", "-m", "12", "--max-filesize", "8000000", url]).stdin(Stdio::null()).output().ok()?;
+    o.status.success().then_some(o.stdout)
+}
+fn json(url: &str) -> Value { curl(url).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+fn guardados() -> PathBuf { let p = base().join("launcher"); let _ = std::fs::create_dir_all(&p); p }
+/// Baixa a imagem uma vez; o nome do arquivo vem da parte do endereço que muda com o conteúdo.
+fn imagem(url: &str) -> Option<PathBuf> {
+    if !url.starts_with("https://tr.rbxcdn.com/") { return None }
+    let n: String = url.split('/').nth(3)?.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect(); let p = guardados().join(format!("{n}.png"));
+    if !p.exists() { let b = curl(url)?; if !b.starts_with(b"\x89PNG") && !b.starts_with(b"\xff\xd8") { return None } std::fs::write(&p, b).ok()? } Some(p)
+}
+pub fn avatar(id: u64) -> Option<PathBuf> {
+    if id == 0 { return None }
+    imagem(json(&format!("https://thumbnails.roblox.com/v1/users/avatar?userIds={id}&size=420x420&format=Png&isCircular=false"))["data"][0]["imageUrl"].as_str()?)
+}
+/// Completa nome, jogadores e capa. O que não vier fica em branco.
+pub fn completar(mut v: Vec<Jogo>) -> Vec<Jogo> {
+    let u: Vec<_> = v.iter().map(|j| (j.universo, j.lugar)).map(|(u, l)| std::thread::spawn(move || if u != 0 { u } else { json(&format!("https://apis.roblox.com/universes/v1/places/{l}/universe"))["universeId"].as_u64().unwrap_or(0) })).collect();
+    for (j, u) in v.iter_mut().zip(u) { j.universo = u.join().unwrap_or(0) }
+    let ids = v.iter().filter(|j| j.universo != 0).map(|j| j.universo.to_string()).collect::<Vec<_>>().join(","); if ids.is_empty() { return v }
+    let (a, b) = (ids.clone(), ids); let info = std::thread::spawn(move || json(&format!("https://games.roblox.com/v1/games?universeIds={a}")));
+    let capas = json(&format!("https://thumbnails.roblox.com/v1/games/multiget/thumbnails?universeIds={b}&countPerUniverse=1&defaults=true&size=768x432&format=Png&isCircular=false")); let info = info.join().unwrap_or_default();
+    let vazio = vec![]; let lista = |x: &Value| x["data"].as_array().cloned().unwrap_or(vazio.clone()); let (info, capas) = (lista(&info), lista(&capas));
+    let t: Vec<_> = v.into_iter().map(|mut j| {
+        if let Some(i) = info.iter().find(|i| i["id"].as_u64() == Some(j.universo)) { j.nome = i["name"].as_str().unwrap_or_default().trim().into(); j.jogando = i["playing"].as_u64().unwrap_or(0); if j.lugar == 0 { j.lugar = i["rootPlaceId"].as_u64().unwrap_or(0) } }
+        let url = capas.iter().find(|c| c["universeId"].as_u64() == Some(j.universo)).and_then(|c| c["thumbnails"][0]["imageUrl"].as_str()).map(String::from);
+        std::thread::spawn(move || { j.capa = url.and_then(|u| imagem(&u)); j })
+    }).collect();
+    t.into_iter().filter_map(|t| t.join().ok()).collect()
+}
+fn sessao() -> String { format!("{:x}{:x}", agora(), std::process::id()) }
+pub fn populares() -> Vec<Jogo> {
+    let j = json(&format!("https://apis.roblox.com/explore-api/v1/get-sort-content?sessionId={}&sortId=top-playing-now&country=all&device=computer", sessao()));
+    completar(j["games"].as_array().into_iter().flatten().take(8).map(|g| Jogo { universo: g["universeId"].as_u64().unwrap_or(0), lugar: g["rootPlaceId"].as_u64().unwrap_or(0), ..Default::default() }).filter(|j| j.universo != 0).collect())
+}
+pub fn buscar(q: &str) -> Vec<Jogo> {
+    let e: String = q.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    let j = json(&format!("https://apis.roblox.com/search-api/omni-search?searchQuery={e}&sessionId={}&pageType=all", sessao()));
+    completar(j["searchResults"].as_array().into_iter().flatten().filter(|g| g["contentGroupType"] == "Game").filter_map(|g| { let c = &g["contents"][0]; Some(Jogo { universo: c["universeId"].as_u64()?, lugar: c["rootPlaceId"].as_u64().unwrap_or(0), ..Default::default() }) }).take(8).collect())
+}
+/// O que a pessoa colou: um link do Roblox ou o número de um lugar. None: é uma busca.
+pub fn link(t: &str) -> Option<String> {
+    let t = t.trim(); let abrir = |l: &str, extra: String| format!("roblox://experiences/start?placeId={l}{extra}");
+    if t.len() > 5 && t.bytes().all(|b| b.is_ascii_digit()) { return Some(abrir(t, String::new())) }
+    if t.starts_with("roblox:") || t.starts_with("roblox-player:") { return Some(t.into()) }
+    let r = t.strip_prefix("https://").or(t.strip_prefix("http://")).unwrap_or(t); let (host, r) = r.split_once('/')?; if !matches!(host, "roblox.com" | "www.roblox.com" | "web.roblox.com") { return None }
+    let (cam, q) = r.split_once('?').unwrap_or((r, "")); let par = |k: &str| q.split('&').filter_map(|p| p.split_once('=')).find(|p| p.0 == k).map(|p| p.1).filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+    let mut s = cam.split('/').skip_while(|x| *x != "games"); s.next()?; let l = s.next()?.split('#').next()?; if l.is_empty() || !l.bytes().all(|b| b.is_ascii_digit()) { return None }
+    let extra = par("privateServerLinkCode").map(|c| format!("&linkCode={c}")).or(par("gameInstanceId").map(|c| format!("&gameInstanceId={c}"))).unwrap_or_default(); Some(abrir(l, extra))
+}
+pub fn milhar(n: u64) -> String { match n { 0..=999 => n.to_string(), 1000..=999_999 => format!("{:.1} mil", n as f64 / 1e3).replace('.', ","), _ => format!("{:.1} mi", n as f64 / 1e6).replace('.', ",") } }
+pub fn quando(ultima: u64, agora: u64) -> String { match agora.saturating_sub(ultima) / 86400 { 0 => "hoje".into(), 1 => "ontem".into(), d @ 2..=30 => format!("há {d} dias"), _ => "há mais de um mês".into() } }
+pub fn duracao(s: u64) -> String { match s { 0..=59 => "menos de 1 min".into(), 60..=3599 => format!("{} min", s / 60), _ => format!("{} h {:02} min", s / 3600, s / 60 % 60) } }
+
+/// Abre o jogo e devolve o processo; o que ele escreve fica em launcher/ultimo.log.
+pub fn jogar(perfil: &str, link: Option<&str>) -> Result<std::process::Child, String> {
+    let l = std::fs::File::create(guardados().join("ultimo.log")).map_err(|e| e.to_string())?; let l2 = l.try_clone().map_err(|e| e.to_string())?; let mut c = Command::new(motor());
+    if perfil != "principal" { c.arg(format!("--perfil={perfil}")); } if let Some(u) = link { c.arg(u); }
+    // token de ativação que era do launcher não serve para o jogo
+    c.env_remove("XDG_ACTIVATION_TOKEN").stdin(Stdio::null()).stdout(l).stderr(l2).spawn().map_err(|e| format!("Não consegui abrir o camada-android: {e}"))
+}
+pub fn motivo() -> String {
+    let t = std::fs::read(guardados().join("ultimo.log")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    t.lines().rev().find_map(|l| l.strip_prefix("erro: ")).map(String::from).unwrap_or("O Roblox fechou com erro. Veja o relatório em Ajustes, Ferramentas.".into())
+}
+pub fn existe(p: &Path) -> bool { p.exists() }
+
+#[cfg(test)]
+mod t {
+    use super::*;
+    #[test] fn links() {
+        assert_eq!(link("https://www.roblox.com/games/6884319169/MIC-UP").unwrap(), "roblox://experiences/start?placeId=6884319169");
+        assert_eq!(link("https://www.roblox.com/pt/games/123?privateServerLinkCode=ab-9").unwrap(), "roblox://experiences/start?placeId=123&linkCode=ab-9");
+        assert_eq!(link("6884319169").unwrap(), "roblox://experiences/start?placeId=6884319169"); assert!(link("brookhaven").is_none()); assert!(link("https://evil.com/games/1").is_none()); assert!(link("https://www.roblox.com/games/1;x").is_none());
+    }
+    #[test] fn textos() { assert_eq!((milhar(999), milhar(1500), milhar(1_321_807)), ("999".into(), "1,5 mil".into(), "1,3 mi".into())); assert_eq!(quando(100, 100 + 86400), "ontem"); assert_eq!(duracao(9000), "2 h 30 min"); }
+    #[test] fn arquivos() { let r = recentes("12 34 56\nlixo\n1 2\n"); assert_eq!((r.len(), r[0].lugar, r[0].segundos), (1, 12, 56)); let mut a = Ajustes::de("b=2\na = 1\nruim\n"); a.0.insert("c".into(), "3".into()); assert_eq!(a.texto(), "a=1\nb=2\nc=3\n"); assert!(!nome_ok("../x") && !nome_ok("principal") && nome_ok("alt-2")); }
+}

@@ -28,7 +28,7 @@ unsafe fn wegl(n: &std::ffi::CStr) -> usize { let l = dlopen(c"libwayland-egl.so
 unsafe fn janela_egl(s: usize) -> usize { let j = JEGL.load(SeqCst); if j != 0 { return j } let f = wegl(c"wl_egl_window_create"); if f == 0 { return 0 } let (w, h) = crate::android::size(); let j = std::mem::transmute::<usize, unsafe extern "C" fn(usize, c_int, c_int) -> usize>(f)(s, w, h); JEGL.store(j, SeqCst); j }
 pub unsafe fn redimensionar(w: i32, h: i32) { let j = JEGL.load(SeqCst); if j != 0 { let f = wegl(c"wl_egl_window_resize"); std::mem::transmute::<usize, unsafe extern "C" fn(usize, c_int, c_int, c_int, c_int)>(f)(j, w, h, 0, 0) } }
 unsafe extern "C" fn swap(d: P, s: P) -> u32 {
-    let r = f!(c"eglSwapBuffers", (P, P) -> u32)(d, s); let n = QUADROS.fetch_add(1, SeqCst) + 1;
+    crate::quadro::gles(); crate::painel::quadro(); crate::jogo::ritmo(); let r = f!(c"eglSwapBuffers", (P, P) -> u32)(d, s); let n = QUADROS.fetch_add(1, SeqCst) + 1;
     if n == 1 { let l = dlopen(c"libGLESv2.so.2".as_ptr(), 2); let g: unsafe extern "C" fn(u32) -> S = std::mem::transmute(dlsym(l, c"glGetString".as_ptr())); println!("[egl] primeiro quadro; GPU: {} / {}", txt(g(0x1f01)), txt(g(0x1f02))) } r
 }
 /// O motor pede vsync sempre. Sem ele, quem marca o ritmo é o limite de FPS do próprio Roblox. CAMADA_VSYNC=1 devolve o vsync.

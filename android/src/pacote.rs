@@ -23,6 +23,14 @@ fn sha256(partes: &[&[u8]]) -> R<[u8; 32]> { unsafe {
     for p in partes { ok &= fun!(l, "EVP_DigestUpdate", (P, *const u8, usize) -> c_int)(c, p.as_ptr(), p.len()) == 1 }
     ok &= fun!(l, "EVP_DigestFinal_ex", (P, *mut u8, P) -> c_int)(c, o.as_mut_ptr(), std::ptr::null_mut()) == 1; fun!(l, "EVP_MD_CTX_free", (P) -> ())(c);
     if ok { Ok(o) } else { Err("falha ao calcular SHA-256".into()) } } }
+pub fn soma(d: &[u8]) -> R<String> { sha256(&[d]).map(|s| hex(&s)) }
+/// AES-256-GCM: número único (12 bytes) + dados + etiqueta (16 bytes).
+pub fn cifrar(k: &[u8; 32], d: &[u8]) -> R<Vec<u8>> { use std::io::Read; let mut iv = [0u8; 12]; std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut iv)).map_err(|e| e.to_string())?; gcm(k, &iv, d, None).map(|x| [&iv[..], &x].concat()) }
+pub fn decifrar(k: &[u8; 32], d: &[u8]) -> R<Vec<u8>> { if d.len() < 28 { return Err("curto demais".into()) } let (iv, r) = d.split_at(12); let (c, e) = r.split_at(r.len() - 16); gcm(k, iv, c, Some(e)) }
+fn gcm(k: &[u8; 32], iv: &[u8], d: &[u8], etiqueta: Option<&[u8]>) -> R<Vec<u8>> { unsafe { let l = cripto()?; let z = std::ptr::null_mut::<c_void>(); let c = fun!(l, "EVP_CIPHER_CTX_new", () -> P)(); if c.is_null() { return Err("sem memória".into()) }
+    let ctrl = fun!(l, "EVP_CIPHER_CTX_ctrl", (P, c_int, c_int, P) -> c_int); let livre = fun!(l, "EVP_CIPHER_CTX_free", (P) -> ()); let alg = fun!(l, "EVP_aes_256_gcm", () -> P)(); let (ini, upd, fim) = (fun!(l, "EVP_CipherInit_ex", (P, P, P, *const u8, *const u8, c_int) -> c_int), fun!(l, "EVP_CipherUpdate", (P, *mut u8, *mut c_int, *const u8, c_int) -> c_int), fun!(l, "EVP_CipherFinal_ex", (P, *mut u8, *mut c_int) -> c_int));
+    let mut o = vec![0u8; d.len() + 32]; let (mut a, mut b) = (0, 0); let mut ok = ini(c, alg, z, k.as_ptr(), iv.as_ptr(), etiqueta.is_none() as c_int) == 1 && upd(c, o.as_mut_ptr(), &mut a, d.as_ptr(), d.len() as c_int) == 1;
+    if let Some(e) = etiqueta { ok = ok && ctrl(c, 0x11, 16, e.as_ptr() as P) == 1 } ok = ok && fim(c, o.as_mut_ptr().add(a as usize), &mut b) == 1; o.truncate((a + b) as usize); if ok && etiqueta.is_none() { let mut e = [0u8; 16]; ok = ctrl(c, 0x10, 16, e.as_mut_ptr() as P) == 1; o.extend(e) } livre(c); if ok { Ok(o) } else { Err("não consegui cifrar ou decifrar".into()) } } }
 fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 /// RSA PKCS#1 v1.5 com SHA-256, usando a chave de dentro do certificado.
 fn rsa(cert: &[u8], dados: &[u8], ass: &[u8]) -> R<bool> { unsafe {

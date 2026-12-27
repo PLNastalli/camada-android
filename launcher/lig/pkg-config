@@ -1,0 +1,3 @@
+#!/bin/bash
+# As bibliotecas do sistema já estão ligadas por nome em target/lig; o cargo só precisa ouvir quais são.
+case "$*" in *--version*) echo 2.0.0;; *freetype2*) case "$*" in *--modversion*) echo 26.0.20;; *) echo "-lfreetype";; esac;; *) echo "lig/pkg-config: $*" >&2; exit 1;; esac

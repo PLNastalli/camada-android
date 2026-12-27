@@ -18,7 +18,7 @@ va3!("va3_log" => "log_va", "va3_assert" => "assert_va");
 
 pub fn log(p: c_int, tag: &str, m: &str) {
     let l = *b"??VDIWEFS".get(p as usize).unwrap_or(&b'?') as char;
-    eprintln!("{l}/{tag}: {}", m.trim_end());
+    eprintln!("{l}/{tag}: {}", m.trim_end()); crate::jogo::registro(m);
 }
 unsafe fn fmt(f: S, ap: P) -> String { let mut b = vec![0u8; 8192]; vsnprintf(b.as_mut_ptr() as _, b.len(), f, ap); txt(b.as_ptr() as S) }
 #[no_mangle] unsafe extern "C" fn log_va(p: c_int, tag: S, f: S, ap: P) -> c_int { log(p, &txt(tag), &fmt(f, ap)); 1 }

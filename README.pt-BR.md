@@ -28,9 +28,11 @@ Os pacotes de cada distribuição estão no [README em inglês](README.md#instal
 - **Funciona em uso real:** login com captcha, entrar em jogos, som, teclado e mouse.
 - **Funciona nas telas de login, falta testar em partidas longas:** Vulkan, Wayland nativo e isolamento.
 - **Contas:** `camada-android --perfil=NOME` abre outra conta com dados separados, inclusive ao mesmo tempo.
-- **F11** alterna a tela cheia, e a escala da interface segue a do sistema.
-- **Testado só de forma simulada:** controle, mouse bruto, links `roblox://` e presença no Discord.
-- **Nunca testado de verdade:** microfone, tela de toque, G-Sync/FreeSync, placas AMD e Intel.
+- **Launcher:** contas, busca de jogos, jogos recentes, perfis gráficos, placa de vídeo, monitor, plugins, atualização, importação do Sober e do Cordial e atalho na Steam, tudo sem terminal.
+- **Teclas no jogo:** F8 mostra FPS, CPU, GPU, memória e ping; F12 captura a tela; Shift+F12 grava (precisa do `ffmpeg`); F11 ou Alt+Enter alternam a tela cheia.
+- **Novo, falta testar no uso real:** voltar ao jogo quando a internet cai, menos FPS em segundo plano, sessão cifrada no chaveiro (desligada por padrão), importação e Steam.
+- **Testado só de forma simulada:** microfone, controle, mouse bruto, links `roblox://` e presença no Discord.
+- **Nunca testado de verdade:** tela de toque, G-Sync/FreeSync, placas AMD e Intel.
 - **Não tem:** ARM64, HDR, câmera, vídeo e compras. O limite continua em 60 FPS.
 
 Não contorna anti-cheat, Play Integrity nem atestado de aparelho, e contribuições nesse sentido não serão aceitas.

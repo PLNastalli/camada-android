@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><defs>
+<linearGradient id="a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e4dfff"/><stop offset=".5" stop-color="#a08cff"/><stop offset="1" stop-color="#5a3df0"/></linearGradient>
+<linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8f7bff"/><stop offset="1" stop-color="#ff5fa8"/></linearGradient>
+<linearGradient id="c" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5a4be0"/><stop offset="1" stop-color="#ff8a5c"/></linearGradient>
+<radialGradient id="h"><stop offset="0" stop-color="#7a5cff" stop-opacity=".38"/><stop offset="1" stop-color="#7a5cff" stop-opacity="0"/></radialGradient></defs>
+<circle cx="200" cy="205" r="195" fill="url(#h)"/>
+<g transform="rotate(-9 200 200)" stroke-linejoin="round">
+<path d="M52 268 200 342 348 268 348 292 200 366 52 292Z" fill="#2a1f7a"/><path d="M52 268 200 194 348 268 200 342Z" fill="url(#c)"/>
+<path d="M52 204 200 278 348 204 348 228 200 302 52 228Z" fill="#33258f"/><path d="M52 204 200 130 348 204 200 278Z" fill="url(#b)"/>
+<path d="M52 138 200 212 348 138 348 164 200 238 52 164Z" fill="#4a35c4"/><path d="M52 138 200 64 348 138 200 212Z" fill="url(#a)"/></g></svg>

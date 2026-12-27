@@ -83,7 +83,7 @@ pub fn trilha_tocar(o: usize, dados: usize, n: i64) {
     d.truncate(d.len() / t.fmt.bytes * t.fmt.bytes); if d.is_empty() { return }
     let pico = d.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs() as u32).max().unwrap_or(0); PICO.fetch_max(pico, SeqCst);
     t.blocos += 1; if t.blocos == 1 { diz(&format!("primeiro bloco: {} bytes", d.len())) } if pico > 0 && !t.som { t.som = true; diz("o jogo começou a mandar som") }
-    if std::env::var_os("CAMADA_MUDO").is_some() { d.fill(0) }
+    crate::captura::som(o, 3, t.fmt.rate, t.fmt.ch, &d); if std::env::var_os("CAMADA_MUDO").is_some() { d.fill(0) }
     // a saída pode sumir (fone desligado, servidor reiniciado): tenta de novo a cada 2 s
     if t.saida.is_none() && t.tentou.elapsed().as_secs() >= 2 { t.tentou = std::time::Instant::now(); t.saida = unsafe { abrir(t.fmt) }; if t.saida.is_some() { diz("saída recuperada") } }
     let mut e = 0; let foi = t.saida.as_ref().is_some_and(|p| unsafe { (p.write)(p.h, d.as_ptr() as _, d.len(), &mut e) } == 0);
@@ -116,7 +116,7 @@ fn tocar(a: &Alvo) {
         let d = unsafe { std::slice::from_raw_parts(b as *const u8, n) };
         if a.fmt.pa == 3 { PICO.fetch_max(d.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs() as u32).max().unwrap_or(0), SeqCst); }
         if a.fmt.pa == 5 { PICO.fetch_max(d.chunks_exact(4).map(|c| (f32::from_le_bytes(c.try_into().unwrap()).abs() * 32767.0) as u32).max().unwrap_or(0), SeqCst); }
-        let mut e = 0; let zero; let d = if mudo { zero = vec![0u8; n]; &zero[..] } else { d };
+        crate::captura::som(a as *const Alvo as usize, a.fmt.pa, a.fmt.rate, a.fmt.ch, d); let mut e = 0; let zero; let d = if mudo { zero = vec![0u8; n]; &zero[..] } else { d };
         let foi = s.as_ref().is_some_and(|p| unsafe { (p.write)(p.h, d.as_ptr() as _, n, &mut e) } == 0);
         if !foi { if let Some(p) = s.take() { diz(&format!("saída perdida (erro {e})")); unsafe { (p.free)(p.h) } } std::thread::sleep(std::time::Duration::from_micros((n / a.fmt.bytes) as u64 * 1_000_000 / a.fmt.rate as u64)); }
         ENVIADOS.fetch_add((n / a.fmt.bytes) as u64, SeqCst);
