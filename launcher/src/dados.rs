@@ -69,9 +69,12 @@ pub fn contas() -> Vec<Conta> {
     n.sort(); v.extend(n.iter().map(|n| conta(n))); v
 }
 pub fn nome_ok(n: &str) -> bool { !n.is_empty() && n.len() <= 32 && n != "principal" && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
-pub fn roblox() -> Option<String> {
+/// A versão que o motor abre. Depois de "Voltar versão" não é a maior instalada.
+pub fn roblox() -> Option<String> { roblox_em(&base().join("roblox")) }
+fn roblox_em(r: &Path) -> Option<String> {
+    let tem = |v: &str| r.join(v).join("libroblox.so").exists(); if let Some(v) = std::fs::read_to_string(r.join("atual")).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && !v.contains('/') && tem(v)) { return Some(v) }
     let num = |v: &str| v.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
-    let mut v: Vec<String> = std::fs::read_dir(base().join("roblox")).ok()?.flatten().filter(|e| e.path().join("libroblox.so").exists()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let mut v: Vec<String> = std::fs::read_dir(r).ok()?.flatten().filter(|e| e.path().join("libroblox.so").exists()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     v.sort_by_key(|x| num(x)); v.pop()
 }
 
@@ -93,8 +96,11 @@ fn guardados() -> PathBuf { let p = base().join("launcher"); let _ = std::fs::cr
 fn imagem(url: &str) -> Option<PathBuf> {
     if !url.starts_with("https://tr.rbxcdn.com/") { return None }
     let n: String = url.split('/').nth(3)?.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect(); let p = guardados().join(format!("{n}.png"));
-    if !p.exists() { let b = curl(url)?; if !b.starts_with(b"\x89PNG") && !b.starts_with(b"\xff\xd8") { return None } std::fs::write(&p, b).ok()? } Some(p)
+    if !p.exists() { let b = curl(url)?; if !b.starts_with(b"\x89PNG") && !b.starts_with(b"\xff\xd8") { return None } std::fs::write(&p, b).ok()? } else if std::fs::metadata(&p).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 7 * 86400)) { let _ = std::fs::File::options().append(true).open(&p).and_then(|f| f.set_modified(SystemTime::now())); } Some(p)
 }
+/// Apaga as imagens que não aparecem há 30 dias.
+pub fn limpar() { limpar_em(&guardados()) }
+fn limpar_em(p: &Path) { for e in std::fs::read_dir(p).into_iter().flatten().flatten() { let p = e.path(); if p.extension().is_some_and(|x| x == "png") && e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 30 * 86400)) { let _ = std::fs::remove_file(p); } } }
 pub fn avatar(id: u64) -> Option<PathBuf> {
     if id == 0 { return None }
     imagem(json(&format!("https://thumbnails.roblox.com/v1/users/avatar?userIds={id}&size=420x420&format=Png&isCircular=false"))["data"][0]["imageUrl"].as_str()?)
@@ -164,6 +170,10 @@ mod t {
         assert_eq!(link("6884319169").unwrap(), "roblox://experiences/start?placeId=6884319169"); assert!(link("brookhaven").is_none()); assert!(link("https://evil.com/games/1").is_none()); assert!(link("https://www.roblox.com/games/1;x").is_none());
     }
     #[test] fn novidades() { for (t, n) in [("", None), ("v0.4.0", Some(Novidade::Saiu("v0.4.0".into()))), ("trocado v0.4.0", Some(Novidade::Pronta("v0.4.0".into()))), ("espera v0.4.0\n", Some(Novidade::Espera("v0.4.0".into())))] { assert_eq!(novidade(t), n, "{t}") } }
+    #[test] fn versao_do_roblox() { let d = std::env::temp_dir().join(format!("camada-v{}", std::process::id())); for v in ["2.749.1427", "2.750.2046"] { std::fs::create_dir_all(d.join(v)).unwrap(); std::fs::write(d.join(v).join("libroblox.so"), "").unwrap() }
+        assert_eq!(roblox_em(&d).as_deref(), Some("2.750.2046")); std::fs::write(d.join("atual"), "2.749.1427").unwrap(); assert_eq!(roblox_em(&d).as_deref(), Some("2.749.1427")); std::fs::write(d.join("atual"), "2.1").unwrap(); assert_eq!(roblox_em(&d).as_deref(), Some("2.750.2046")); std::fs::remove_dir_all(d).unwrap(); }
+    #[test] fn guarda_so_as_recentes() { let d = std::env::temp_dir().join(format!("camada-i{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); for (n, dias) in [("a.png", 90), ("b.png", 1), ("ultimo.log", 90)] { let f = std::fs::File::create(d.join(n)).unwrap(); f.set_modified(SystemTime::now() - std::time::Duration::from_secs(dias * 86400)).unwrap() }
+        limpar_em(&d); assert!(!d.join("a.png").exists() && d.join("b.png").exists() && d.join("ultimo.log").exists()); std::fs::remove_dir_all(d).unwrap(); }
     #[test] fn textos() { assert_eq!((milhar(999), milhar(1500), milhar(1_321_807)), ("999".into(), "1,5 mil".into(), "1,3 mi".into())); assert_eq!(quando(100, 100 + 86400), "ontem"); assert_eq!(duracao(9000), "2 h 30 min"); }
     #[test] fn arquivos() { let r = recentes("12 34 56\nlixo\n1 2\n"); assert_eq!((r.len(), r[0].lugar, r[0].segundos), (1, 12, 56)); let mut a = Ajustes::de("b=2\na = 1\nruim\n"); a.0.insert("c".into(), "3".into()); assert_eq!(a.texto(), "a=1\nb=2\nc=3\n"); assert!(!nome_ok("../x") && !nome_ok("principal") && nome_ok("alt-2")); }
 }

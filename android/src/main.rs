@@ -20,21 +20,34 @@ unsafe fn stub(n: &str) -> usize {
     let s = std::ffi::CString::new(n).unwrap().into_raw() as usize;
     let mut c = vec![0x48, 0xbf]; c.extend(s.to_le_bytes()); c.extend([0x48, 0xb8]); c.extend((faltando as *const () as usize).to_le_bytes()); c.extend([0xff, 0xe0]); bionic::code(&c)
 }
+/// Texto num espaço fixo: com a memória corrompida, pedir mais memória travaria o jogo em vez de fechar.
+struct Fixo { b: [u8; 1024], n: usize }
+impl std::fmt::Write for Fixo { fn write_str(&mut self, s: &str) -> std::fmt::Result { let k = s.len().min(self.b.len() - self.n); self.b[self.n..self.n + k].copy_from_slice(&s.as_bytes()[..k]); self.n += k; Ok(()) } }
+/// Só os bytes visíveis, sem criar uma String.
+struct Cru(S); impl std::fmt::Display for Cru { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { use std::fmt::Write; if self.0.is_null() { return f.write_str("?") } for c in unsafe { std::ffi::CStr::from_ptr(self.0) }.to_bytes() { f.write_char(if c.is_ascii_graphic() || *c == b' ' { *c as char } else { '?' })? } Ok(()) } }
+struct Onde(usize); impl std::fmt::Display for Onde { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { let a = self.0; if let Some(l) = elf::LIB.get().filter(|l| l.has(a)) { return write!(f, "lib+{:#x}", a - l.base) } unsafe { let mut i: DlInfo = std::mem::zeroed(); if dladdr(a as P, &mut i) == 0 || i.fname.is_null() { return write!(f, "{a:#x}") }
+    let mut n = i.fname; let mut p = n; while *p != 0 { if *p == b'/' as c_char { n = p.add(1) } p = p.add(1) } write!(f, "{}+{:#x} ({})", Cru(n), a - i.fbase as usize, Cru(i.sname)) } } }
+/// Pasta e cabeçalho do relatório, prontos antes de qualquer falha.
+static RELATORIO: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
 unsafe extern "C" fn crash(sig: c_int, si: *const usize, uc: *const usize) {
+    use std::fmt::Write; extern "C" { fn alarm(s: u32) -> u32; fn open(p: S, f: c_int, ...) -> c_int; fn prctl(o: c_int, ...) -> c_int; fn pause() -> c_int; }
+    static UMA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); if UMA.swap(true, SeqCst) { loop { pause(); } } // outra thread já está contando
+    // se algo aqui travar, o sistema fecha o jogo em 5 s
+    sigaction(14, [0u64; 19].as_ptr() as _, std::ptr::null_mut()); pthread_sigmask(1, &(1 << 13), std::ptr::null_mut()); alarm(5);
     let r = |i: usize| *uc.add(5 + i); // gregs: r8..r15 rdi rsi rbp rbx rdx rax rcx rsp rip
-    let nome = |a: usize| match elf::LIB.get() { Some(l) if l.has(a) => format!("lib+{:#x}", a - l.base), _ => { let mut i: DlInfo = std::mem::zeroed();
-        if dladdr(a as P, &mut i) != 0 { format!("{}+{:#x} ({})", txt(i.fname).rsplit('/').next().unwrap(), a - i.fbase as usize, txt(i.sname)) } else { format!("{a:#x}") } } };
-    let mut rel = format!("[camada] sinal {sig} (thread {}) em {} endereço={:#x} etapa={}", std::fs::read_to_string("/proc/thread-self/comm").unwrap_or_default().trim(), nome(r(16)), *si.add(2), STAGE.load(SeqCst)); eprintln!("{rel}");
-    let sp = r(15) as *const usize; let mut n = 0;
-    for i in 0..200 { let v = *sp.add(i); if elf::LIB.get().is_some_and(|l| l.has(v)) { let l = format!("    pilha: {}", nome(v)); eprintln!("{l}"); rel += "\n"; rel += &l; n += 1; if n > 11 { break } } }
-    relatar(&rel); _exit(128 + sig)
+    let mut fd = -1; if let Some((p, _)) = RELATORIO.get() { let mut n = Fixo { b: [0; 1024], n: 0 }; let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()); let _ = write!(n, "{p}/{s}.txt\0"); if n.b[n.n - 1] == 0 { fd = open(n.b.as_ptr() as S, 0o1101 | 0o2000000, 0o600) } }
+    let diz = |t: &[u8], tela: bool| { if tela { write(2, t.as_ptr() as _, t.len()); } if fd >= 0 { write(fd, t.as_ptr() as _, t.len()); } }; let linha = |a: std::fmt::Arguments| { let mut b = Fixo { b: [0; 1024], n: 0 }; let _ = b.write_fmt(a); diz(&b.b[..b.n], true) };
+    if let Some((_, c)) = RELATORIO.get() { diz(c.as_bytes(), false) } let mut nome = [0u8; 17]; prctl(16, nome.as_mut_ptr());
+    // cada linha é gravada na hora: se a próxima falhar, o que já saiu fica
+    linha(format_args!("[camada] sinal {sig} (thread {}) em {} endereço={:#x} etapa={}\n", Cru(nome.as_ptr() as S), Onde(r(16)), *si.add(2), STAGE.load(SeqCst)));
+    let sp = r(15) as *const usize; let mut n = 0; for i in 0..200 { let v = *sp.add(i); if elf::LIB.get().is_some_and(|l| l.has(v)) { linha(format_args!("    pilha: {}\n", Onde(v))); n += 1; if n > 11 { break } } }
+    _exit(128 + sig)
 }
 /// Relatório de falha em dados/falhas (os 5 últimos). Fica só no computador: nada é enviado, e não há nome de usuário, conta, cookies nem endereços da internet.
-fn relatar(t: &str) {
-    let Some(d) = java::DIRS.get() else { return }; let p = format!("{}/falhas", d.data); let _ = std::fs::create_dir_all(&p); let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+fn preparar_relatorio(dados: &str) {
+    let p = format!("{dados}/falhas"); let _ = std::fs::create_dir_all(&p); let mut v = falhas(dados); while v.len() > 4 { let _ = std::fs::remove_file(v.remove(0)); }
     let so = std::fs::read_to_string("/etc/os-release").unwrap_or_default().lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|x| x.trim_matches('"').to_string())).unwrap_or_default(); let k = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-    let _ = std::fs::write(format!("{p}/{s}.txt"), format!("camada-android {} · Roblox {} · {so} · kernel {} · {} · {} · sandbox {}\n{t}\n", env!("CARGO_PKG_VERSION"), java::versao(), k.trim(), if janela::wayland().is_some() { "Wayland" } else { "X11" }, if vulkan::ativo() { "Vulkan" } else { "OpenGL" }, sandbox::dentro()));
-    let mut v = falhas(&d.data); while v.len() > 5 { let _ = std::fs::remove_file(v.remove(0)); }
+    let _ = RELATORIO.set((p, format!("camada-android {} · Roblox {} · {so} · kernel {} · {} · {} · sandbox {}\n", env!("CARGO_PKG_VERSION"), java::versao(), k.trim(), if janela::wayland().is_some() { "Wayland" } else { "X11" }, if vulkan::ativo() { "Vulkan" } else { "OpenGL" }, sandbox::dentro())));
 }
 /// Bibliotecas carregadas durante o uso. As opcionais só desligam um recurso.
 fn conferir() -> i32 {
@@ -45,7 +58,7 @@ fn conferir() -> i32 {
 }
 fn falhas(dados: &str) -> Vec<std::path::PathBuf> { let mut v: Vec<_> = std::fs::read_dir(format!("{dados}/falhas")).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "txt")).collect()).unwrap_or_default(); v.sort(); v }
 unsafe fn handlers() {
-    let st = mmap(std::ptr::null_mut(), 1 << 17, 3, 0x22, -1, 0) as u64; sigaltstack([st, 0, 1 << 17].as_ptr(), std::ptr::null_mut());
+    bionic::pilha_de_falha();
     for s in [4, 5, 6, 7, 8, 11] { let mut a = [0u64; 19]; a[0] = crash as *const () as u64; a[17] = 0x0800_0004; sigaction(s, a.as_ptr() as _, std::ptr::null_mut()); }
 }
 fn main() {
@@ -79,6 +92,9 @@ fn main() {
     if args.iter().any(|a| a == "--esquecer-sessao") { if std::os::unix::net::UnixStream::connect(format!("{dados}/camada.sock")).is_ok() { eprintln!("erro: feche o Roblox desta conta primeiro"); std::process::exit(1) } for f in ["cookies", "usuario.json"] { let _ = std::fs::remove_file(format!("{dados}/{f}")); } println!("Sessão removida deste computador"); return }
     let link = args.iter().find(|a| a.starts_with("roblox:") || a.starts_with("roblox-player:")); if let Some(l) = link { if links::normal(l).is_none() { eprintln!("erro: link do Roblox inválido"); std::process::exit(2) } if links::entregar(&dados, links::normal(l).as_deref()) { return } } let link = link.and_then(|l| links::normal(l));
     if !sandbox::dentro() && !args.iter().any(|a| a.starts_with("--testar-") || a == "--so-analisar" || a == "--so-carregar") && links::entregar(&dados, None) { println!("O Roblox já está aberto neste perfil. Para abrir outra conta ao mesmo tempo: camada-android --perfil=NOME"); return }
+    // o soquete só existe depois de alguns segundos: a trava cobre a abertura, o download e o isolamento
+    if !sandbox::dentro() && !args.iter().any(|a| a.starts_with("--testar-") || a == "--so-analisar" || a == "--so-carregar") { let t = std::time::Instant::now(); while !links::travar(&dados) {
+        if link.is_none() || t.elapsed().as_secs() > 90 { println!("O Roblox já está abrindo neste perfil."); return } if links::entregar(&dados, link.as_deref()) { return } std::thread::sleep(std::time::Duration::from_millis(200)) } } else { links::herdar() }
     let only = args.iter().any(|a| a == "--so-analisar");
     if !only && !sandbox::dentro() { atualiza::em_uso(); let _ = integra::atalho_do_jogo(false); } // o AppImage e quem atualizou pelo launcher não passam pelo instalador
     let p = match args.iter().find(|a| !a.starts_with("--") && !a.starts_with("roblox:") && !a.starts_with("roblox-player:")) { Some(p) => p.clone(), None => match pacote::preparar() { Err(e) => { eprintln!("erro: {e}"); std::process::exit(1) }
@@ -119,6 +135,7 @@ fn main() {
             let _ = android::ASSETS.set(a); let _ = java::DIRS.set(dirs);
             if !sandbox::dentro() || std::path::Path::new("/.flatpak-info").exists() { chaveiro::preparar(std::path::Path::new(&java::DIRS.get().unwrap().data)) } chaveiro::ligar(); sandbox::soltar_nucleos(); jogo::iniciar(); painel::iniciar(); plugins::ligar(); links::escutar(&java::DIRS.get().unwrap().data); links::discord();
             if let Err(e) = janela::abrir(1280, 720) { eprintln!("erro: {e}"); fim(1) }
+            preparar_relatorio(&java::DIRS.get().unwrap().data);
         }
         println!("[4] JNI_OnLoad devolveu {:#x}", app::onload());
         if game && !args.iter().any(|a| a == "--so-carregar") { app::rodar(args.iter().find_map(|a| a.strip_prefix("--segundos=")?.parse().ok()), link); captura::parar(); jogo::salvar(); plugins::avisar("sessao", "{\"evento\":\"sessao\",\"estado\":\"fechou\"}"); println!("[8] quadros desenhados: {}", egl::QUADROS.load(SeqCst)); println!("[9] áudio: {} quadros enviados, pico {}", sles::ENVIADOS.load(SeqCst), sles::PICO.load(SeqCst)); println!("[10] objetos Java: {} vivos de {} criados", jni::VIVOS.load(SeqCst), jni::CRIADOS.load(SeqCst)); jni::mostra_classes(); }

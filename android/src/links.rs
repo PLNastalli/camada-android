@@ -15,6 +15,15 @@ pub fn normal(u: &str) -> Option<String> {
 }
 fn decodifica(t: &str) -> String { let b = t.as_bytes(); let (mut i, mut o) = (0, vec![]); while i < b.len() { if b[i] == b'%' { if let Some(x) = t.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) { o.push(x); i += 3; continue } } o.push(b[i]); i += 1 } String::from_utf8_lossy(&o).into_owned() }
 fn soquete(dados: &str) -> String { format!("{dados}/camada.sock") }
+static TRAVA: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+/// Só um jogo por pasta de dados. A trava vale até o último processo que a segura fechar. false: outro já a tem.
+pub fn travar(dados: &str) -> bool { use std::os::{fd::IntoRawFd, unix::fs::{DirBuilderExt, OpenOptionsExt}}; let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dados);
+    let Ok(f) = std::fs::OpenOptions::new().create(true).write(true).truncate(false).mode(0o600).open(format!("{dados}/camada.trava")) else { return true }; let f = f.into_raw_fd();
+    if unsafe { crate::c::flock(f, 2 | 4) } != 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock { drop(unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(f) }); return false } TRAVA.store(f, std::sync::atomic::Ordering::SeqCst); true }
+/// Antes de trocar este processo pelo do isolamento: deixa a trava passar. Os plugins, abertos antes, não a recebem.
+pub fn passar() { let f = TRAVA.load(std::sync::atomic::Ordering::SeqCst); if f >= 0 { unsafe { crate::c::fcntl(f, 2, 0); } std::env::set_var("CAMADA_TRAVA_FD", f.to_string()) } }
+/// Dentro do isolamento: segura a trava recebida sem passar para o ffmpeg nem para a janela de login.
+pub fn herdar() { if let Some(f) = std::env::var("CAMADA_TRAVA_FD").ok().and_then(|f| f.parse::<i32>().ok()).filter(|f| *f > 2) { std::env::remove_var("CAMADA_TRAVA_FD"); unsafe { crate::c::fcntl(f, 2, 1); } } }
 /// Entrega o link a uma janela já aberta com os mesmos dados. false: não há nenhuma.
 pub fn entregar(dados: &str, link: Option<&str>) -> bool { let Ok(mut s) = UnixStream::connect(soquete(dados)) else { return false }; let _ = s.write_all(link.unwrap_or("").as_bytes()); true }
 pub fn escutar(dados: &str) { let p = soquete(dados); if UnixStream::connect(&p).is_ok() { return } let _ = std::fs::remove_file(&p); let Ok(l) = UnixListener::bind(&p) else { eprintln!("[links] não consegui escutar em {p}"); return };
@@ -36,6 +45,7 @@ fn apresenta<T: Read + Write>(s: &mut T, id: &str, ini: u64) -> Option<()> { man
     #[test] fn enderecos() { assert_eq!(normal("roblox://placeId=1818").as_deref(), Some("roblox://placeId=1818")); assert_eq!(normal("roblox:/experiences/start?placeId=1").as_deref(), Some("roblox://experiences/start?placeId=1"));
         assert_eq!(normal("roblox-player:1+launchmode:play+gameinfo:SEGREDO+launchtime:1+placelauncherurl:https%3A%2F%2Fassetgame.roblox.com%2Fgame%2FPlaceLauncher.ashx%3Frequest%3DRequestGameJob%26placeId%3D1818%26gameId%3Dab-12%26isPlayTogetherGame%3Dfalse+robloxLocale:pt_br").as_deref(), Some("roblox://experiences/start?placeId=1818&gameInstanceId=ab-12"));
         for u in ["https://x", "roblox://a b", "roblox://a\nb", "roblox-player:1", "roblox-player:1+placelauncherurl:x%3FplaceId%3D1%0a", ""] { assert!(normal(u).is_none(), "{u}") } }
+    #[test] fn uma_por_pasta() { let d = std::env::temp_dir().join(format!("camada-t{}", std::process::id())); let ds = d.to_str().unwrap(); assert!(travar(ds) && !travar(ds)); let f = TRAVA.load(std::sync::atomic::Ordering::SeqCst); drop(unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(f) }); assert!(travar(ds)); std::fs::remove_dir_all(d).unwrap(); }
     #[test] fn instancia_e_discord() { let d = std::env::temp_dir().join(format!("camada-l{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); let ds = d.to_str().unwrap(); assert!(!entregar(ds, None)); let l = UnixListener::bind(soquete(ds)).unwrap(); assert!(entregar(ds, Some("roblox://placeId=1"))); let mut t = String::new(); l.accept().unwrap().0.read_to_string(&mut t).unwrap(); assert_eq!(t, "roblox://placeId=1"); std::fs::remove_file(soquete(ds)).unwrap(); std::fs::remove_dir(&d).unwrap();
         let (mut a, mut b) = UnixStream::pair().unwrap(); let h = std::thread::spawn(move || { assert_eq!(quadro(&mut b).unwrap(), (0, "{\"v\":1,\"client_id\":\"42\"}".into())); manda(&mut b, 1, "{\"evt\":\"READY\"}"); let (o, t) = quadro(&mut b).unwrap(); assert_eq!(o, 1); assert!(t.contains("\"start\":7") && t.matches('{').count() == t.matches('}').count()); manda(&mut b, 1, "{}"); }); assert!(apresenta(&mut a, "42", 7).is_some()); h.join().unwrap(); }
 }

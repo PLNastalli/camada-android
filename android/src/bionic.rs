@@ -178,6 +178,16 @@ unsafe extern "C" fn b_phdr(cb: PhdrCb, d: P) -> c_int {
     dl_iterate_phdr(f, &A { cb, d } as *const A as P)
 }
 
+/// Pilha à parte para o aviso de falha: sem ela, uma pilha estourada derruba o jogo sem relatório. Vale para a thread atual e sai com ela.
+pub unsafe fn pilha_de_falha() { struct Pilha(P); impl Drop for Pilha { fn drop(&mut self) { unsafe { sigaltstack([0u64, 2, 0].as_ptr(), null_mut()); munmap(self.0, 1 << 16); } } }
+    thread_local! { static A: std::cell::OnceCell<Pilha> = const { std::cell::OnceCell::new() } }
+    A.with(|a| { a.get_or_init(|| { let p = mmap(null_mut(), 1 << 16, 3, 0x22, -1, 0); if p as isize != -1 { sigaltstack([p as u64, 0, 1 << 16].as_ptr(), null_mut()); } Pilha(p) }); }) }
+type Inicio = unsafe extern "C" fn(P) -> P;
+extern "C" { fn pthread_create(t: P, a: P, f: Inicio, x: P) -> c_int; }
+unsafe extern "C" fn b_pthread_create(t: P, a: P, f: Inicio, x: P) -> c_int {
+    unsafe extern "C" fn comeca(p: P) -> P { let (f, x) = *Box::from_raw(p as *mut (Inicio, P)); pilha_de_falha(); f(x) }
+    let p = Box::into_raw(Box::new((f, x))); let r = pthread_create(t, a, comeca, p as P); if r != 0 { drop(Box::from_raw(p)) } r }
+
 pub unsafe fn init() {
     for (i, n) in [c"stdin", c"stdout", c"stderr"].iter().enumerate() {
         let f = *(dlsym(null_mut(), n.as_ptr()) as *const P); STD[i] = f; SFB.0[i * 19] = f as usize; }
@@ -195,7 +205,7 @@ pub unsafe fn get(n: &str) -> Option<usize> {
         "stdin" => &raw const STD[0], "stdout" => &raw const STD[1], "stderr" => &raw const STD[2],
         "__android_log_print" => va3_log, "__android_log_assert" => va3_assert, "__android_log_write" => log_write, "__android_log_buf_write" => log_buf,
         "android_set_abort_message" => abort_msg, "__assert" => bassert,
-        "sigaction" => b_sigaction, "sigemptyset" => b_empty, "sigfillset" => b_fill, "pthread_sigmask" => b_sigmask,
+        "pthread_create" => b_pthread_create, "sigaction" => b_sigaction, "sigemptyset" => b_empty, "sigfillset" => b_fill, "pthread_sigmask" => b_sigmask,
         "pthread_mutex_lock" => m_lock, "pthread_mutex_trylock" => m_try, "pthread_mutex_unlock" => m_unlock, "pthread_cond_wait" => c_wait, "pthread_cond_timedwait" => c_twait,
         "sem_init" => sem_init, "sem_destroy" => sem_ok, "sem_post" => sem_post, "sem_wait" => sem_wait,
         "mmap" => b_mmap, "prctl" => b_prctl, "sysconf" => b_sysconf, "getaddrinfo" => b_gai, "freeaddrinfo" => b_fai, "getnameinfo" => b_gni, "gai_strerror" => b_gaistr,
