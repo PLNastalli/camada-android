@@ -8,31 +8,55 @@ jobs:
     runs-on: ubuntu-22.04 # glibc antiga: o programa roda em distribuições de 2022 em diante
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 libxi6 bubblewrap libxcb1 libxkbcommon0 libxkbcommon-x11-0 libfreetype6
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 libxi6 bubblewrap
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: for f in *.sh empacotar/*.sh; do bash -n "$f"; done
       - run: ./compilar.sh testar
       - name: mouse bruto numa tela virtual
         run: env -u WAYLAND_DISPLAY CAMADA_TESTE_TELA=1 xvfb-run -a ./compilar.sh testar mouse_bruto
       - run: ./compilar.sh
-      - run: ./compilar-launcher.sh testar && ./compilar-launcher.sh
-      - run: launcher/target/release/camada-launcher --versao
       - name: isolamento
         run: |
           mkdir -p ~/.ssh ~/Downloads /var/tmp/t/vazio # fora da pasta pessoal, que precisa aparecer vazia
           cp README.md android/target/x86_64-unknown-linux-gnu/release/camada-android /var/tmp/t/
           CAMADA_ASSETS=/var/tmp/t/vazio CAMADA_DADOS=/var/tmp/t/dados /var/tmp/t/camada-android --testar-sandbox /var/tmp/t/README.md
-      - run: mkdir saida && cp android/target/x86_64-unknown-linux-gnu/release/camada-android launcher/target/release/camada-launcher saida/
+      - run: mkdir saida && cp android/target/x86_64-unknown-linux-gnu/release/camada-android saida/
+      - uses: actions/upload-artifact@v4
+        with: { name: motor, path: saida }
+  launcher:
+    runs-on: ubuntu-22.04
+    strategy: { matrix: { tarefa: [testar, compilar] } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxcb1 libxkbcommon0 libxkbcommon-x11-0 libfreetype6
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v4
+        with: { path: "~/.cargo/registry", key: "crates-${{ hashFiles('launcher/Cargo.lock') }}" }
+      - if: matrix.tarefa == 'testar'
+        run: ./compilar-launcher.sh testar
+      - if: matrix.tarefa == 'compilar'
+        run: ./compilar-launcher.sh && launcher/target/release/camada-launcher --versao
+      - if: matrix.tarefa == 'compilar'
+        uses: actions/upload-artifact@v4
+        with: { name: launcher, path: launcher/target/release/camada-launcher }
+  juntar:
+    needs: [compilar, launcher]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: saida, merge-multiple: true }
+      - run: chmod +x saida/*
       - name: AppImage
         run: |
           curl -fsSL -o "$RUNNER_TEMP/ait" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x "$RUNNER_TEMP/ait"; export APPIMAGE_EXTRACT_AND_RUN=1
-          APPIMAGETOOL="$RUNNER_TEMP/ait" empacotar/appimage.sh saida
+          APPIMAGETOOL="$RUNNER_TEMP/ait" BIN="$PWD/saida/camada-android" LAUNCHER="$PWD/saida/camada-launcher" empacotar/appimage.sh saida
           saida/camada-android-x86_64.AppImage --ajuda
       - uses: actions/upload-artifact@v4
         with: { name: camada-android, path: saida }
   distribuicoes: # confere os pacotes que o README manda instalar
-    needs: compilar
+    needs: juntar
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -47,7 +71,7 @@ jobs:
         with: { name: camada-android, path: saida }
       - run: chmod +x saida/camada-android saida/camada-launcher && docker run --rm -v "$PWD/saida:/s:ro" ${{ matrix.imagem }} sh -c '(${{ matrix.instalar }}) >/tmp/log 2>&1 || { tail -20 /tmp/log; exit 1; }; /s/camada-launcher --versao && /s/camada-android --conferir | tee /tmp/r; ! grep -q "aviso\|FALTA" /tmp/r'
   flatpak:
-    needs: compilar
+    needs: juntar
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -63,12 +87,12 @@ jobs:
         with: { name: flatpak, path: saida }
   publicar:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [compilar, distribuicoes, flatpak]
+    needs: [compilar, launcher, distribuicoes, flatpak]
     runs-on: ubuntu-22.04
     permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@v4
-        with: { path: saida, merge-multiple: true }
+        with: { path: saida, merge-multiple: true, pattern: "{camada-android,flatpak}" }
       - run: cd saida && sha256sum camada-android camada-launcher camada-android-x86_64.AppImage camada-android.flatpak > SHA256SUMS && cat SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" saida/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
         env: { GH_TOKEN: "${{ github.token }}" }
