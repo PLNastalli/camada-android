@@ -31,6 +31,8 @@
 | `egl.rs`, `vulkan.rs` | connect the engine's graphics to the real window |
 | `sles.rs`, `som.rs` | sound output and microphone on PulseAudio/PipeWire, and the list of devices |
 | `web.rs` | session, permissions, and web windows (WebKitGTK in a separate process) |
+| `ajuda.rs` | small helper outside the sandbox: system notices, the official Robux page and the captures folder. It only accepts a fixed list of requests, with texts and addresses of its own |
+| `partilha.rs` | copying, sharing and "save to album", which on Android the app does for the engine |
 | `plugins.rs` | plugin permissions, sandbox and notices |
 | `ajustes.rs` | `ajustes.conf`, written by the launcher and turned into environment variables; graphics profiles |
 | `jogo.rs` | reads the engine's own log to know the current game: recent games, rejoining, ping, background frame rate |
@@ -49,6 +51,8 @@
 - **Resizing:** with Vulkan the engine rebuilds only its images, so it just gets the new size. The surface is taken away and handed over again, which makes the engine rebuild everything, only with OpenGL ES or if the engine doesn't follow within 1.5 s.
 - **Shader cache:** the driver's cache is kept in `dados/cache-gpu`, so it survives the sandbox and updates.
 - **Input:** the main loop wakes up as soon as the display server sends something.
+- **Sound devices.** The driver list in Roblox's menu comes from the audio library inside the engine, which on Android always reports one input and one output with fixed names. Changing it would mean patching the engine's memory, so the choice lives in the launcher. The launcher tells an open game through its socket, and the streams are opened again on the new device. If the device goes away the sound follows the system's default, and it goes back when the device returns.
+- **Purchases.** The engine's request for a Google Play purchase is answered with "not finished", and Roblox's own Robux page opens in the browser.
 - **Input methods** are only on while a text box is open, and never for passwords on X11: `zwp_text_input_v3` on Wayland, XIM on X11 when `XMODIFIERS` names one. Text being composed is drawn in the box, and the engine gets the finished text. `CAMADA_IME=0` turns it off.
 - **Links** from the website carry a login ticket. It is discarded, and the session already open here is used.
 - **Joining from a web window:** a game's Servers tab is a Roblox web page. Its Join button asks the app to start the game, with `robloxmobile://`, `/games/start` or a message through the page's bridge. `web.rs` catches the three before WebKit tries to open them as a page, and `links.rs` rebuilds the link with known fields only. It has to come from a Roblox page, a code with odd characters refuses the whole link instead of joining another server, and every other address that isn't a website is ignored. The window closes, the engine is told, and then it gets the link.
@@ -71,4 +75,5 @@ What it doesn't do: it can't stop a modified copy of this code, an administrator
 
 - `CAMADA_TESTE_TELA=1` tests raw mouse input and rebuilding the Vulkan device. It needs an X11 display, such as Xvfb, and a Vulkan driver, such as Mesa's lavapipe.
 - `CAMADA_TESTE_IME=text` opens a window with a text box and waits for an input method to produce that text. It was used with fcitx5 and Pinyin, under Sway (headless, with `wtype`) and under Xvfb (with `xdotool`).
+- `CAMADA_TESTE_COPIA=1` puts a text on the clipboard and waits for Esc; read it with `xclip` or `wl-paste`. `CAMADA_TESTE_SOM=device` plays silence and moves to that device after 3 s; watch it with `pactl list sink-inputs`.
 - `CAMADA_TESTE_APK=file` checks the signature code against a real Roblox APK.

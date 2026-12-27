@@ -28,11 +28,11 @@ pub fn somar(t: &str, l: u64, s: u64, agora: u64) -> String { let mut v: Vec<[u6
 fn testar() -> Option<u64> { let a = ("www.roblox.com", 443).to_socket_addrs().ok()?.next()?; let t = Instant::now(); TcpStream::connect_timeout(&a, Duration::from_secs(3)).ok()?; Some(t.elapsed().as_millis() as u64) }
 /// Só volta ao jogo se a internet deste computador caiu mesmo: expulsão, servidor fechado ou inatividade não contam.
 fn deve_voltar(caiu: Instant, sem_rede: Option<Instant>, agora: Instant, voltas: usize) -> bool { voltas < 3 && agora.duration_since(caiu) < Duration::from_secs(600) && sem_rede.is_some_and(|r| r + Duration::from_secs(90) > caiu) }
-pub fn iniciar() { let volta = crate::ajustes::ligado("CAMADA_RECONECTAR", true); std::thread::spawn(move || { let mut bons = 0; loop {
+pub fn iniciar() { let volta = crate::ajustes::ligado("CAMADA_RECONECTAR", true); std::thread::spawn(move || { let mut bons = 0; let mut avisou = false; loop {
     let (jogando, caiu) = { let mut g = E.lock().unwrap(); let e = g.get_or_insert_default(); (e.lugar.is_some(), e.caiu.is_some()) }; let olha = volta && jogando;
-    if olha || crate::painel::aberto() { let p = testar(); PING.store(p.unwrap_or(!0), SeqCst); let mut g = E.lock().unwrap(); let e = g.get_or_insert_default(); let ag = Instant::now(); if p.is_none() { bons = 0; e.sem_rede = Some(ag) } else { bons += 1 }
-        if let (true, Some(c), Some((l, _))) = (volta, e.caiu, e.lugar) { if bons >= 2 && ag.duration_since(c).as_secs() >= 5 { e.voltas.retain(|v| ag.duration_since(*v).as_secs() < 900); let sim = deve_voltar(c, e.sem_rede, ag, e.voltas.len()); anotar(e, true); e.caiu = None;
-            if sim { e.voltas.push(ag); println!("[rede] a internet voltou; entrando de novo no jogo {l}"); crate::java::pede(crate::java::Pedido::Link(format!("roblox://experiences/start?placeId={l}"))) } else { println!("[rede] a desconexão não foi por queda da internet; não vou entrar de novo") } } } }
+    if olha || crate::painel::aberto() { let p = testar(); PING.store(p.unwrap_or(!0), SeqCst); let mut g = E.lock().unwrap(); let e = g.get_or_insert_default(); let ag = Instant::now(); if p.is_none() { bons = 0; if e.caiu.is_some() && !avisou { avisou = true; crate::ajuda::avisar("caiu", "") } e.sem_rede = Some(ag) } else { bons += 1 }
+        if let (true, Some(c), Some((l, _))) = (volta, e.caiu, e.lugar) { if bons >= 2 && ag.duration_since(c).as_secs() >= 5 { e.voltas.retain(|v| ag.duration_since(*v).as_secs() < 900); avisou = false; let sim = deve_voltar(c, e.sem_rede, ag, e.voltas.len()); anotar(e, true); e.caiu = None;
+            if sim { e.voltas.push(ag); crate::ajuda::avisar("voltou", ""); println!("[rede] a internet voltou; entrando de novo no jogo {l}"); crate::java::pede(crate::java::Pedido::Link(format!("roblox://experiences/start?placeId={l}"))) } else { println!("[rede] a desconexão não foi por queda da internet; não vou entrar de novo") } } } }
     std::thread::sleep(Duration::from_secs(if caiu { 2 } else if crate::painel::aberto() { 5 } else { 10 })) } }); }
 /// Há uma partida aberta?
 pub fn jogando() -> bool { E.lock().unwrap().as_ref().is_some_and(|e| e.lugar.is_some()) }

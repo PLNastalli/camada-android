@@ -36,8 +36,8 @@ pub fn conferir() -> Result<(), String> { if dentro() { return Ok(()) } let d = 
 /// Reabre o programa dentro do isolamento. Só volta se não for possível.
 pub fn entrar(ler: &[PathBuf], gravar: &Path, args: &[String]) {
     let Ok(eu) = std::env::current_exe() else { return }; let mut l = ler.to_vec(); l.push(eu.clone()); let a = argumentos(&l, gravar);
-    crate::plugins::iniciar(&crate::pacote::base()); gamemode();
-    let e = match provar(&a) { Err(e) => e, Ok(()) => { /* depois dos plugins, para que nenhum herde a chave */ crate::chaveiro::preparar(gravar); crate::atualiza::levar_trava(); crate::links::passar(); Command::new("bwrap").args(&a).arg(&eu).args(args).exec().to_string() } };
+    crate::ajuda::iniciar(); crate::plugins::iniciar(&crate::pacote::base()); gamemode();
+    let e = match provar(&a) { Err(e) => e, Ok(()) => { /* depois dos plugins, para que nenhum herde a chave */ crate::chaveiro::preparar(gravar); crate::atualiza::levar_trava(); crate::links::passar(); crate::ajuda::passar(); Command::new("bwrap").args(&a).arg(&eu).args(args).exec().to_string() } };
     eprintln!("AVISO: rodando SEM isolamento: {e}");
 }
 /// Feral GameMode, se instalado. O pedido vale para este processo e acaba com ele; precisa do D-Bus, então vem antes do isolamento. CAMADA_GAMEMODE=0 desliga.
@@ -70,6 +70,7 @@ pub fn testar(dados: &str) -> i32 {
     diz("sistema só para leitura", ["/usr", "/etc"].iter().all(|d| std::fs::write(format!("{d}/.camada-teste"), "").is_err())); diz("não vê outros processos", std::fs::read_dir("/proc").map_or(true, |d| d.flatten().filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())).count() < 5));
     let t = format!("{dados}/.teste"); diz("grava na pasta de dados", std::fs::write(&t, "x").is_ok()); let _ = std::fs::remove_file(t);
     if v("DISPLAY").is_empty() { println!("[sandbox] {} servidor X pelo endereço sem arquivo", if x_abstrato() { "aviso: alcança o" } else { "ok    sem acesso ao" }) }
+    diz("fala com o ajudante dos avisos", crate::ajuda::responde());
     // o que precisa continuar alcançável; pode não existir neste computador, então só informa
     let liga = |p: String| std::os::unix::net::UnixStream::connect(p).is_ok(); println!("[sandbox] som: {}, Wayland: {}, X11: {}, placa de vídeo: {}, controles: {}, internet: {}", liga(format!("{r}/pulse/native")), liga(format!("{r}/{}", v("WAYLAND_DISPLAY"))), !v("DISPLAY").is_empty(), Path::new("/dev/dri").exists(), Path::new("/dev/input").exists(), std::net::ToSocketAddrs::to_socket_addrs(&("www.roblox.com", 443)).is_ok());
     ruim

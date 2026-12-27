@@ -147,6 +147,18 @@ pub fn link(t: &str) -> Option<String> {
     let mut s = cam.split('/').skip_while(|x| *x != "games"); s.next()?; let l = s.next()?.split('#').next()?; if l.is_empty() || !l.bytes().all(|b| b.is_ascii_digit()) { return None }
     let extra = par("privateServerLinkCode").map(|c| format!("&linkCode={c}")).or(par("gameInstanceId").map(|c| format!("&gameInstanceId={c}"))).unwrap_or_default(); Some(abrir(l, extra))
 }
+// ---- capturas
+#[derive(Clone, PartialEq, Debug)] pub struct Captura { pub arq: PathBuf, pub video: bool, pub quando: String, pub mini: Option<PathBuf> }
+/// "Roblox 2026-12-27 21-03-05 (1).png" -> "27/12 às 21:03"
+fn quando_foi(n: &str) -> Option<String> { let r = n.strip_prefix("Roblox ")?; let p: Vec<&str> = r.get(..19)?.split([' ', '-']).collect(); (p.len() == 6 && p.iter().all(|x| x.bytes().all(|b| b.is_ascii_digit()))).then(|| format!("{}/{} às {}:{}", p[2], p[1], p[3], p[4])) }
+/// As mais novas primeiro; só o que tem nome de captura daqui.
+pub fn capturas(d: &Path) -> Vec<Captura> { let mut v: Vec<(String, PathBuf)> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).collect(); v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.into_iter().filter_map(|(n, arq)| { let ext = n.rsplit('.').next()?.to_lowercase(); let video = matches!(&*ext, "mp4" | "webm"); if !video && !matches!(&*ext, "png" | "jpg" | "webp") { return None } Some(Captura { video, quando: quando_foi(&n)?, arq, mini: None }) }).take(24).collect() }
+/// Imagem pequena feita pelo ffmpeg, guardada para a próxima vez. Sem ele, as fotos aparecem inteiras e os vídeos sem imagem.
+pub fn miniatura(c: &Captura) -> Option<PathBuf> { let n = c.arq.file_stem()?.to_string_lossy().replace(' ', "_"); let p = guardados().join(format!("mini-{n}{}.png", if c.video { "-v" } else { "" })); if p.exists() { return Some(p) }
+    let foi = Command::new("ffmpeg").args(["-v", "quiet", "-y", "-i"]).arg(&c.arq).args(["-vf", "scale=400:-2", "-frames:v", "1"]).arg(&p).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()); if foi && p.exists() { Some(p) } else { (!c.video).then(|| c.arq.clone()) } }
+/// Manda uma linha para todos os Roblox abertos por aqui (som trocado nos ajustes).
+pub fn avisar_abertos(contas: &[Conta], t: &str) { for c in contas { let _ = aberto(&c.pasta(), t); } }
 pub fn milhar(n: u64) -> String { match n { 0..=999 => n.to_string(), 1000..=999_999 => format!("{:.1} mil", n as f64 / 1e3).replace('.', ","), _ => format!("{:.1} mi", n as f64 / 1e6).replace('.', ",") } }
 pub fn quando(ultima: u64, agora: u64) -> String { match agora.saturating_sub(ultima) / 86400 { 0 => "hoje".into(), 1 => "ontem".into(), d @ 2..=30 => format!("há {d} dias"), _ => "há mais de um mês".into() } }
 pub fn duracao(s: u64) -> String { match s { 0..=59 => "menos de 1 min".into(), 60..=3599 => format!("{} min", s / 60), _ => format!("{} h {:02} min", s / 3600, s / 60 % 60) } }
@@ -179,6 +191,8 @@ mod t {
         assert_eq!(link("https://www.roblox.com/share?code=a1b2&type=Server").unwrap(), "roblox://navigation/share_links?code=a1b2&type=Server"); assert!(link("https://www.roblox.com/share?type=Server").is_none());
         assert_eq!(link("6884319169").unwrap(), "roblox://experiences/start?placeId=6884319169"); assert!(link("brookhaven").is_none()); assert!(link("https://evil.com/games/1").is_none()); assert!(link("https://www.roblox.com/games/1;x").is_none());
     }
+    #[test] fn galeria() { let d = std::env::temp_dir().join(format!("camada-g{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); for n in ["Roblox 2026-12-27 21-03-05.png", "Roblox 2026-12-28 09-00-00 (1).mp4", "Roblox velho.png", "outra.png", "Roblox 2026-12-27 21-03-05.txt"] { std::fs::write(d.join(n), "").unwrap() } let v = capturas(&d); std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(v.iter().map(|c| (c.quando.as_str(), c.video)).collect::<Vec<_>>(), [("28/12 às 09:00", true), ("27/12 às 21:03", false)]); assert!(capturas(&d).is_empty()); }
     #[test] fn aparelhos_de_som() { assert_eq!(sons("saida\tfone\tFone azul\nmicrofone\tusb\t\nlixo\nsaida\t\tx\noutro\ta\tb"), [(false, "fone".to_string(), "Fone azul".to_string()), (true, "usb".into(), "usb".into())]); }
     #[test] fn novidades() { for (t, n) in [("", None), ("v0.4.0", Some(Novidade::Saiu("v0.4.0".into()))), ("trocado v0.4.0", Some(Novidade::Pronta("v0.4.0".into()))), ("espera v0.4.0\n", Some(Novidade::Espera("v0.4.0".into())))] { assert_eq!(novidade(t), n, "{t}") } }
     #[test] fn versao_do_roblox() { let d = std::env::temp_dir().join(format!("camada-v{}", std::process::id())); for v in ["2.749.1427", "2.750.2046"] { std::fs::create_dir_all(d.join(v)).unwrap(); std::fs::write(d.join(v).join("libroblox.so"), "").unwrap() }

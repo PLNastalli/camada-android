@@ -67,7 +67,7 @@ fn diz(t: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).append(n > 0).truncate(n == 0).open(p) { use std::io::Write; let _ = writeln!(f, "{t}"); }
 }
 // ---- org.fmod.AudioDevice: a saída que o FMOD usa quando não há AAudio nem baixa latência (no Android, um AudioTrack de 16 bits com escrita bloqueante)
-struct Trilha { fmt: Fmt, saida: Option<Pulse>, tentou: std::time::Instant, blocos: u64, som: bool }
+struct Trilha { fmt: Fmt, saida: Option<Pulse>, vez: U, tentou: std::time::Instant, blocos: u64, som: bool }
 unsafe impl Send for Trilha {}
 static TRILHAS: Mutex<Vec<(usize, Arc<Mutex<Trilha>>)>> = Mutex::new(vec![]);
 fn trilha(o: usize) -> Option<Arc<Mutex<Trilha>>> { TRILHAS.lock().unwrap().iter().find(|e| e.0 == o).map(|e| e.1.clone()) }
@@ -75,7 +75,7 @@ pub fn trilha_abrir(o: usize, canais: i64, rate: i64) -> bool {
     if !matches!(canais, 1 | 2 | 6 | 8) || !(4000..=192_000).contains(&rate) { diz(&format!("formato recusado: {rate} Hz, {canais} canais")); return false }
     trilha_fechar(o); let fmt = Fmt { pa: 3, rate: rate as U, ch: canais as u8, bytes: canais as usize * 2 }; let saida = unsafe { abrir(fmt) };
     diz(&format!("trilha aberta: {rate} Hz, {canais} canais, saída {}", if saida.is_some() { "PulseAudio/PipeWire" } else { "nenhuma (sem som)" }));
-    TRILHAS.lock().unwrap().push((o, Arc::new(Mutex::new(Trilha { fmt, saida, tentou: std::time::Instant::now(), blocos: 0, som: false })))); true
+    TRILHAS.lock().unwrap().push((o, Arc::new(Mutex::new(Trilha { fmt, saida, vez: crate::som::VEZ.load(SeqCst), tentou: std::time::Instant::now(), blocos: 0, som: false })))); true
 }
 pub fn trilha_tocar(o: usize, dados: usize, n: i64) {
     let Some(t) = trilha(o) else { return }; let mut t = t.lock().unwrap(); let t = &mut *t;
@@ -85,7 +85,8 @@ pub fn trilha_tocar(o: usize, dados: usize, n: i64) {
     t.blocos += 1; if t.blocos == 1 { diz(&format!("primeiro bloco: {} bytes", d.len())) } if pico > 0 && !t.som { t.som = true; diz("o jogo começou a mandar som") }
     crate::captura::som(o, 3, t.fmt.rate, t.fmt.ch, &d); if std::env::var_os("CAMADA_MUDO").is_some() { d.fill(0) }
     // a saída pode sumir (fone desligado, servidor reiniciado): tenta de novo a cada 2 s
-    if t.saida.is_none() && t.tentou.elapsed().as_secs() >= 2 { t.tentou = std::time::Instant::now(); t.saida = unsafe { abrir(t.fmt) }; if t.saida.is_some() { diz("saída recuperada") } }
+    let vez = crate::som::VEZ.load(SeqCst); let trocou = t.vez != vez; if trocou { t.vez = vez; if let Some(p) = t.saida.take() { unsafe { (p.free)(p.h) } } }
+    if t.saida.is_none() && (trocou || t.tentou.elapsed().as_secs() >= 2) { t.tentou = std::time::Instant::now(); t.saida = unsafe { abrir(t.fmt) }; if t.saida.is_some() { diz("saída recuperada") } }
     let mut e = 0; let foi = t.saida.as_ref().is_some_and(|p| unsafe { (p.write)(p.h, d.as_ptr() as _, d.len(), &mut e) } == 0);
     if !foi { if let Some(p) = t.saida.take() { diz(&format!("saída perdida (erro {e})")); unsafe { (p.free)(p.h) } } std::thread::sleep(std::time::Duration::from_micros((d.len() / t.fmt.bytes) as u64 * 1_000_000 / t.fmt.rate as u64)); }
     ENVIADOS.fetch_add((d.len() / t.fmt.bytes) as u64, SeqCst);
@@ -99,25 +100,26 @@ struct Pulse { h: P, write: unsafe extern "C" fn(P, *const c_void, usize, *mut c
 unsafe fn abrir(f: Fmt) -> Option<Pulse> { conectar(f, false) }
 /// Com `mic`, a mesma estrutura serve à gravação: `write` passa a ser pa_simple_read, que tem os mesmos argumentos.
 unsafe fn conectar(f: Fmt, mic: bool) -> Option<Pulse> {
-    if cfg!(test) { return None }
+    if cfg!(test) && std::env::var_os("CAMADA_TESTE_SOM").is_none() { return None }
     let l = dlopen(c"libpulse-simple.so.0".as_ptr(), 2); if l.is_null() { return None }
     let g = |n: &std::ffi::CStr| { let p = dlsym(l, n.as_ptr()); (!p.is_null()).then_some(p) };
     let new: unsafe extern "C" fn(S, S, c_int, S, S, *const [U; 3], P, *const [U; 5], *mut c_int) -> P = std::mem::transmute(g(c"pa_simple_new")?);
     let alvo = f.rate as usize * f.bytes * 60 / 1000; let mut e = 0;
     let mut abre = |onde: S| new(std::ptr::null(), c"Roblox (camada-android)".as_ptr(), 1 + mic as c_int, onde, if mic { c"microfone" } else { c"jogo" }.as_ptr(), &[f.pa as U, f.rate, f.ch as U], std::ptr::null_mut(), &[!0, if mic { !0 } else { alvo as U }, !0, !0, if mic { alvo as U / 3 } else { !0 }], &mut e);
     // o aparelho escolhido pode estar desligado: aí vale o padrão do sistema, em vez de ficar sem som
-    let quer = crate::som::escolhido(mic); let mut h = quer.as_ref().map_or(std::ptr::null_mut(), |q| abre(q.as_ptr())); if h.is_null() { if quer.is_some() { diz(if mic { "o microfone escolhido não está ligado: usando o do sistema" } else { "a saída escolhida não está ligada: usando a do sistema" }) } h = abre(std::ptr::null()) }
+    let quer = crate::som::escolhido(mic); if quer.is_some() { crate::som::vigiar(mic) } let mut h = quer.as_ref().map_or(std::ptr::null_mut(), |q| abre(q.as_ptr())); if h.is_null() { if quer.is_some() { diz(if mic { "o microfone escolhido não está ligado: usando o do sistema" } else { "a saída escolhida não está ligada: usando a do sistema" }) } h = abre(std::ptr::null()) }
     if h.is_null() { return None }
     Some(Pulse { h, write: std::mem::transmute(g(if mic { c"pa_simple_read" } else { c"pa_simple_write" })?), free: std::mem::transmute(g(c"pa_simple_free")?) })
 }
 fn tocar(a: &Alvo) {
-    let mudo = std::env::var_os("CAMADA_MUDO").is_some(); let mut saida: Option<Pulse> = None; let mut tentou: Option<std::time::Instant> = None;
+    let mudo = std::env::var_os("CAMADA_MUDO").is_some(); let mut saida: Option<Pulse> = None; let mut tentou: Option<std::time::Instant> = None; let mut onde = crate::som::VEZ.load(SeqCst);
     loop {
         // copia dentro da trava: depois de esvaziar a fila o motor pode liberar o bloco
         let (d, vez) = { let mut f = a.fila.lock().unwrap(); while !f.quit && (f.estado != 3 || f.q.is_empty()) { f = a.cv.wait(f).unwrap(); } if f.quit { break } let (b, n) = f.q[0]; (unsafe { std::slice::from_raw_parts(b as *const u8, n) }.to_vec(), f.vez) }; let (d, n) = (&d[..], d.len());
         // a saída pode sumir (fone desligado, servidor reiniciado): tenta de novo a cada 2 s
-        if saida.is_none() && tentou.is_none_or(|t| t.elapsed().as_secs() >= 2) { saida = unsafe { abrir(a.fmt) }; let volta = tentou.replace(std::time::Instant::now()).is_some();
-            match (saida.is_some(), volta) { (true, false) => diz("saída: PulseAudio/PipeWire"), (true, true) => diz("saída recuperada"), (false, false) => diz("saída: nenhuma (sem som)"), _ => {} } }
+        let ja = crate::som::VEZ.load(SeqCst); let trocou = onde != ja; if trocou { onde = ja; if let Some(p) = saida.take() { unsafe { (p.free)(p.h) } } }
+        if saida.is_none() && (trocou || tentou.is_none_or(|t| t.elapsed().as_secs() >= 2)) { saida = unsafe { abrir(a.fmt) }; let volta = tentou.replace(std::time::Instant::now()).is_some();
+            match (saida.is_some(), volta) { (true, false) => diz("saída: PulseAudio/PipeWire"), (true, true) => diz(if trocou { "saída trocada" } else { "saída recuperada" }), (false, false) => diz("saída: nenhuma (sem som)"), _ => {} } }
         if a.fmt.pa == 3 { PICO.fetch_max(d.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs() as u32).max().unwrap_or(0), SeqCst); }
         if a.fmt.pa == 5 { PICO.fetch_max(d.chunks_exact(4).map(|c| (f32::from_le_bytes(c.try_into().unwrap()).abs() * 32767.0) as u32).max().unwrap_or(0), SeqCst); }
         crate::captura::som(a as *const Alvo as usize, a.fmt.pa, a.fmt.rate, a.fmt.ch, d); let mut e = 0; let zero; let d = if mudo { zero = vec![0u8; n]; &zero[..] } else { d };
@@ -129,14 +131,17 @@ fn tocar(a: &Alvo) {
     }
     if let Some(p) = saida { unsafe { (p.free)(p.h) } }
 }
+/// Mudado pelo launcher com o jogo aberto: 1 ligado, 2 desligado, 0 vale o ajuste de quando abriu.
+pub static MUDO: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// CAMADA_MICROFONE=0 desliga; o jogo recebe silêncio.
-pub fn microfone() -> bool { std::env::var("CAMADA_MICROFONE").map_or(true, |v| v != "0") }
+pub fn microfone() -> bool { match MUDO.load(SeqCst) { 1 => return true, 2 => return false, _ => {} } std::env::var("CAMADA_MICROFONE").map_or(true, |v| v != "0") }
 /// O microfone só fica aberto enquanto o motor está gravando.
 fn gravar(a: &Alvo) {
-    let mut ent: Option<Pulse> = None; let mut tentou: Option<std::time::Instant> = None; let fecha = |e: &mut Option<Pulse>, t: &mut Option<std::time::Instant>| if t.take().is_some() { if let Some(p) = e.take() { unsafe { (p.free)(p.h) } } diz("microfone fechado") };
+    let mut ent: Option<Pulse> = None; let mut tentou: Option<std::time::Instant> = None; let mut onde = crate::som::VEZ.load(SeqCst); let fecha = |e: &mut Option<Pulse>, t: &mut Option<std::time::Instant>| if t.take().is_some() { if let Some(p) = e.take() { unsafe { (p.free)(p.h) } } diz("microfone fechado") };
     loop {
         let (n, vez) = { let mut f = a.fila.lock().unwrap(); while !f.quit && (f.estado != 3 || f.q.is_empty()) { if f.estado != 3 && tentou.is_some() { drop(f); fecha(&mut ent, &mut tentou); f = a.fila.lock().unwrap(); continue } f = a.cv.wait(f).unwrap(); } if f.quit { break } (f.q[0].1, f.vez) }; let mut d = vec![0u8; n];
-        if ent.is_none() && tentou.is_none_or(|t| t.elapsed().as_secs() >= 2) { if microfone() { ent = unsafe { conectar(a.fmt, true) } } let volta = tentou.replace(std::time::Instant::now()).is_some();
+        let ja = crate::som::VEZ.load(SeqCst); let trocou = onde != ja; if trocou { onde = ja; if let Some(p) = ent.take() { unsafe { (p.free)(p.h) } } }
+        if ent.is_none() && (trocou || tentou.is_none_or(|t| t.elapsed().as_secs() >= 2)) { if microfone() { ent = unsafe { conectar(a.fmt, true) } } let volta = tentou.replace(std::time::Instant::now()).is_some();
             match (ent.is_some(), volta) { (true, false) => diz("microfone aberto"), (true, true) => diz("microfone recuperado"), (false, false) => diz("microfone indisponível ou desligado: enviando silêncio"), _ => {} } }
         let mut e = 0; let foi = ent.as_ref().is_some_and(|p| unsafe { (p.write)(p.h, d.as_mut_ptr() as _, n, &mut e) } == 0);
         if !foi { d.fill(if a.fmt.pa == 0 { 128 } else { 0 }); if let Some(p) = ent.take() { diz(&format!("microfone perdido (erro {e})")); unsafe { (p.free)(p.h) } } std::thread::sleep(std::time::Duration::from_micros((n / a.fmt.bytes) as u64 * 1_000_000 / a.fmt.rate as u64)); }
@@ -170,6 +175,8 @@ pub unsafe fn testar() {
 #[cfg(test)] mod t { use super::*;
     static VOLTAS: AtomicU32 = AtomicU32::new(0); static BUF: [i16; 480] = [1000; 480];
     unsafe extern "C" fn cb(q: usize, ctx: usize) { assert_eq!(ctx, 7); if VOLTAS.fetch_add(1, SeqCst) < 8 { let q = q as *mut Itf; let f: unsafe extern "C" fn(*mut Itf, usize, U) -> U = std::mem::transmute(*(*q).vt); assert_eq!(f(q, BUF.as_ptr() as usize, 960), 0); } }
+    /// CAMADA_TESTE_SOM=aparelho: toca 20 s e troca para ele depois de 3 s; quem confere é o servidor de som (pactl).
+    #[test] fn troca_de_saida() { let Ok(q) = std::env::var("CAMADA_TESTE_SOM") else { return }; let t = std::time::Instant::now(); assert!(trilha_abrir(77, 2, 48000)); let b = crate::jni::bytes(&[0; 4096]); let mut foi = false; while t.elapsed().as_secs() < 20 { trilha_tocar(77, b, 4096); if !foi && t.elapsed().as_secs() >= 3 { foi = true; crate::som::trocar(false, &q) } } trilha_fechar(77) }
     // chamado pelo teste seguinte: os dois somam no mesmo contador de quadros
     fn audio_device() {
         assert!(!trilha_abrir(9, 3, 48000) && !trilha_abrir(9, 2, 0)); assert!(trilha_abrir(9, 2, 48000)); assert!(trilha_abrir(9, 1, 44100)); assert_eq!(TRILHAS.lock().unwrap().len(), 1);

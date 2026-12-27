@@ -1,5 +1,5 @@
 #![allow(static_mut_refs)]
-mod ajustes; mod android; mod app; mod atualiza; mod bionic; mod c; mod captura; mod chaveiro; mod controle; mod egl; mod elf; mod fps; mod gestos; mod icone; mod integra; mod janela; mod java; mod jni; mod jogo; mod links; mod pacote; mod painel; mod plugins; mod protecao; mod prova; mod quadro; mod sandbox; mod sensores; mod sles; mod som; mod vibra; mod vulkan; mod wayland; mod web;
+mod ajuda; mod ajustes; mod android; mod app; mod atualiza; mod bionic; mod c; mod captura; mod chaveiro; mod controle; mod egl; mod elf; mod fps; mod gestos; mod icone; mod integra; mod janela; mod java; mod jni; mod jogo; mod links; mod pacote; mod painel; mod partilha; mod plugins; mod protecao; mod prova; mod quadro; mod sandbox; mod sensores; mod sles; mod som; mod vibra; mod vulkan; mod wayland; mod web;
 pub fn verbose() -> bool { static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var_os("CAMADA_LOG").is_some()) }
 use c::*;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -72,6 +72,7 @@ fn main() {
     // no Wayland nativo o jogo não precisa do servidor X
     if sandbox::dentro() && std::env::var_os("DISPLAY").is_none() { sandbox::fechar_abstratos(); }
     args.retain(|a| a != "--jogar");
+    if args.first().is_some_and(|a| a == "--ajudante") { ajuda::processo() }
     if args.first().is_some_and(|a| a == "--webview") { unsafe { web::processo() } }
     if args.iter().any(|a| a == "--conferir") { std::process::exit(conferir()) }
     if args.iter().any(|a| a == "--testar-microfone") { ajustes::aplicar(&pacote::base()); unsafe { sles::testar_microfone() } return }
@@ -87,6 +88,7 @@ fn main() {
     if args.iter().any(|a| a == "--gpus") { unsafe { vulkan::listar() } return }
     if args.iter().any(|a| a == "--isolamento") { fala(sandbox::conferir().map(|_| "ok".into())) }
     if args.iter().any(|a| a == "--monitores") { unsafe { janela::listar() } return }
+    if args.iter().any(|a| a == "--pasta-de-capturas") { println!("{}", std::env::var_os("CAMADA_CAPTURAS").map_or_else(ajustes::capturas, Into::into).display()); return }
     if args.iter().any(|a| a == "--sons") { unsafe { som::mostrar() } return }
     ajustes::aplicar(&pacote::base()); if !ajustes::ligado("CAMADA_QUER_SANDBOX", true) && !args.iter().any(|a| a == "--sem-sandbox") { args.push("--sem-sandbox".into()) }
     if std::env::var_os("CAMADA_CAPTURAS").is_none() { std::env::set_var("CAMADA_CAPTURAS", ajustes::capturas()) }
@@ -143,7 +145,7 @@ fn main() {
             // como o app faz ao iniciar: versões anteriores à 2.750 leem os certificados daqui
             let ca = format!("{}/exe/ssl", dirs.files); if let Ok(c) = std::fs::read(a.join("ssl/cacert.pem")) { let _ = std::fs::create_dir_all(&ca); let ca = format!("{ca}/cacert.pem"); if std::fs::read(&ca).ok().as_ref() != Some(&c) { let _ = std::fs::write(ca, c); } }
             let _ = android::ASSETS.set(a); let _ = java::DIRS.set(dirs);
-            if !sandbox::dentro() || std::path::Path::new("/.flatpak-info").exists() { chaveiro::preparar(std::path::Path::new(&java::DIRS.get().unwrap().data)) } chaveiro::ligar(); sandbox::soltar_nucleos(); jogo::iniciar(); painel::iniciar(); plugins::ligar(); links::escutar(&java::DIRS.get().unwrap().data); links::discord();
+            if !sandbox::dentro() || std::path::Path::new("/.flatpak-info").exists() { chaveiro::preparar(std::path::Path::new(&java::DIRS.get().unwrap().data)) } chaveiro::ligar(); sandbox::soltar_nucleos(); jogo::iniciar(); painel::iniciar(); plugins::ligar(); ajuda::ligar(); links::escutar(&java::DIRS.get().unwrap().data); links::discord();
             if let Err(e) = janela::abrir(1280, 720) { eprintln!("erro: {e}"); fim(1) }
             preparar_relatorio(&java::DIRS.get().unwrap().data);
         }

@@ -164,6 +164,15 @@ fn mostra(c: Option<&Caixa>, t: &str) -> std::ffi::CString { let t = if c.is_som
 pub fn de_colar(t: &str) -> String { t.trim_end_matches(['\n', '\r']).replace("\r\n", " ").chars().map(|c| if matches!(c, '\n' | '\t') { ' ' } else { c }).filter(|c| !c.is_control()).take(4000).collect() }
 /// Pede o texto copiado; ele chega depois, por Ev::Cola. Só quando a pessoa cola numa caixa do jogo.
 pub unsafe fn colar() { if wl::ativo() { return wl::colar() } let Some(x) = LX.get() else { return }; let d = dpy(); let a = |n: &std::ffi::CStr| (x.XInternAtom)(d, n.as_ptr(), 0); (x.XConvertSelection)(d, a(c"CLIPBOARD"), a(c"UTF8_STRING"), a(c"CAMADA_COLAR"), wid(), 0); (x.XFlush)(d); }
+/// Põe um texto na área de transferência. No X11 (e no Wayland) quem copiou é que entrega o texto, então ele fica guardado aqui até outro programa copiar algo.
+static COPIADO: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+pub fn copiado() -> String { COPIADO.lock().unwrap().clone() }
+pub unsafe fn copiar(t: &str) { *COPIADO.lock().unwrap() = t.into(); if wl::ativo() { return wl::copiar() } let Some(x) = LX.get() else { return }; let f = dlsym(dlopen(c"libX11.so.6".as_ptr(), 2), c"XSetSelectionOwner".as_ptr()); if f.is_null() { return } let f: unsafe extern "C" fn(D, c_long, W, u64) -> c_int = std::mem::transmute(f); f(dpy(), (x.XInternAtom)(dpy(), c"CLIPBOARD".as_ptr(), 0), wid(), 0); (x.XFlush)(dpy()); }
+/// Outro programa está colando: SelectionRequest pede o texto num formato, e a resposta vai numa propriedade da janela dele.
+unsafe fn entregar_copia(x: &X, e: &[i64; 24]) { let l = dlopen(c"libX11.so.6".as_ptr(), 2); let (p, m) = (dlsym(l, c"XChangeProperty".as_ptr()), dlsym(l, c"XSendEvent".as_ptr())); if p.is_null() || m.is_null() { return } let p: unsafe extern "C" fn(D, W, c_long, c_long, c_int, c_int, *const u8, c_int) -> c_int = std::mem::transmute(p); let m: unsafe extern "C" fn(D, W, c_int, c_long, *mut [i64; 24]) -> c_int = std::mem::transmute(m);
+    let d = dpy(); let a = |n: &std::ffi::CStr| (x.XInternAtom)(d, n.as_ptr(), 0); let (jan, alvo, prop) = (e[5], e[7], if e[8] != 0 { e[8] } else { e[7] }); let (alvos, u8s, mime) = (a(c"TARGETS"), a(c"UTF8_STRING"), a(c"text/plain;charset=utf-8")); let t = copiado(); let mut foi = prop;
+    if alvo == alvos { let v = [alvos, u8s, mime]; p(d, jan, prop, 4, 32, 0, v.as_ptr() as _, 3); } else if alvo == u8s || alvo == mime { p(d, jan, prop, alvo, 8, 0, t.as_ptr(), t.len() as c_int); } else { foi = 0 }
+    let mut r = [0i64; 24]; (r[0], r[4], r[5], r[6], r[7], r[8]) = (31, jan, e[6], alvo, foi, e[9]); m(d, jan, 0, 0, &mut r); (x.XFlush)(d); }
 pub unsafe fn eventos() -> Vec<Ev> {
     if wl::ativo() { return wl::eventos() }
     let mut v = vec![]; let Some(x) = LX.get() else { return v }; dedos(&mut v);
@@ -189,6 +198,7 @@ pub unsafe fn eventos() -> Vec<Ev> {
             22 => { let (w, h) = (i(56), i(60)); if (w, h) != crate::android::size() { WIN.w.store(w, SeqCst); WIN.h.store(h, SeqCst); v.push(Ev::Size(w, h)) } }
             31 if e[7] != 0 => { let (mut t, mut f, mut n, mut r, mut p) = (0, 0, 0u64, 0u64, std::ptr::null_mut()); let u8s = (x.XInternAtom)(dpy(), c"UTF8_STRING".as_ptr(), 0);
                 if (x.XGetWindowProperty)(dpy(), wid(), e[7], 0, 16384, 1, 0, &mut t, &mut f, &mut n, &mut r, &mut p) == 0 && !p.is_null() { if t == u8s && f == 8 { v.push(Ev::Cola(de_colar(&String::from_utf8_lossy(std::slice::from_raw_parts(p, n as usize))))) } (x.XFree)(p as P); } }
+            30 => entregar_copia(x, &e),
             33 if e[7] as usize == DEL.load(SeqCst) => v.push(Ev::Close),
             _ => {}
         }
@@ -197,6 +207,8 @@ pub unsafe fn eventos() -> Vec<Ev> {
 }
 #[cfg(test)] mod t { use super::*;
     #[test] fn texto_colado() { assert_eq!(de_colar("olá\r\nmundo\tç\u{7}\n"), "olá mundo ç"); assert_eq!(de_colar(&"é".repeat(9000)).chars().count(), 4000); }
+    /// Copia um texto e espera Esc (CAMADA_TESTE_COPIA=1): confira com xclip ou wl-paste. No Wayland é preciso apertar uma tecla antes.
+    #[test] fn area_de_transferencia() { if std::env::var_os("CAMADA_TESTE_COPIA").is_none() { return } unsafe { abrir(320, 240).unwrap(); if wl::ativo() { wl::quadro_de_teste() } let t = std::time::Instant::now(); let mut v = vec![]; let mut fez = false; while t.elapsed().as_secs() < 8 { for e in eventos() { println!("{e:?}"); v.push(e) } if !fez && v.iter().any(|e| matches!(e, Ev::Key { .. })) || !wl::ativo() && !fez && t.elapsed().as_millis() > 300 { fez = true; copiar("convite ção 日本"); println!("copiado"); } std::thread::sleep(std::time::Duration::from_millis(10)); if v.iter().any(|e| matches!(e, Ev::Key { sym: 0xff1b, .. })) { break } } assert!(fez); } }
     /// Com um método de entrada de verdade aberto na mesma tela e alguém digitando (CAMADA_TESTE_IME=texto esperado): o texto composto chega pronto, e a composição aparece antes dele.
     #[test] fn metodo_de_entrada() { let Ok(quer) = std::env::var("CAMADA_TESTE_IME") else { return }; unsafe { abrir(640, 480).unwrap(); if wl::ativo() { wl::quadro_de_teste() } let c = Caixa { x: 20, y: 20, w: 300, h: 40, fonte: 20.0, ..Default::default() }; let t = std::time::Instant::now(); let (mut feito, mut comp) = (String::new(), vec![]); while t.elapsed().as_secs() < 15 && feito != quer { ime(Some(&c)); for e in eventos() { println!("{e:?}"); match e { Ev::Escreve(t) => feito += &t, Ev::Compondo(t) => comp.push(t), _ => {} } } std::thread::sleep(std::time::Duration::from_millis(10)) }
         ime(None); assert_eq!(feito, quer); assert!(!wl::ativo() || comp.iter().any(|t| !t.is_empty())); } }

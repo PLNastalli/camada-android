@@ -35,6 +35,7 @@ pub unsafe fn wv(m: &str) -> String { n!(&format!("{WV}.{m}"), class(WV); ; R).a
 pub unsafe fn cookies_get(d: &str) -> String { n!(&format!("{NS}.nativeGetCookiesInNetscapeFormat"), class(NS); s(d) => R; R).and_then(text).unwrap_or_default() }
 pub unsafe fn cookies_set(d: &str, c: &str) { n!(&format!("{NS}.nativeSetMultipleCookies"), class(NS); s(d) => R, s(c) => R; ()); }
 pub mod bus { use super::*; const MB: &str = "com/roblox/universalapp/messagebus/MessageBus"; fn mb() -> R { static M: std::sync::OnceLock<R> = std::sync::OnceLock::new(); *M.get_or_init(|| fixo(new(MB, K::Obj))) }
+    pub unsafe fn assinar_id(i: &str, cb: R) { n!(&format!("{MB}.doSubscribeRaw"), mb(); s(i) => R, cb => R, 0 => u8; R); }
     unsafe fn id(p: &str, m: &str) -> R { n!(&format!("{MB}.getMessageId"), class(MB); s(p) => R, s(m) => R; R).unwrap_or(0) }
     pub unsafe fn assinar(p: &str, m: &str, cb: R) { n!(&format!("{MB}.doSubscribeRaw"), mb(); id(p, m) => R, cb => R, 0 => u8; R); }
     pub unsafe fn responder(p: &str, m: &str, cb: R) { n!(&format!("{MB}.setRequestHandlerRaw"), mb(); s(p) => R, s(m) => R, cb => R; ()); }
@@ -92,6 +93,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
     n!(&format!("{NS}.nativeInitFastLog"), class(NS); ; ()); set("nativeSetRobloxVersion", &[versao()]);
     set("nativeSetExternalDirectory", &[&d.ext]); set("nativeSetBaseDataDirectories", &[&d.data, &d.ext]); set("nativeSetPreferencesFile", &["prefs"]);
     web::restaurar(); web::iniciar(); if crate::vibra::quer() { for m in crate::vibra::PEDIDOS { bus::pedidos("HapticProtocol", m, new(&format!("camada/Vibra{m}"), K::Obj)) } }
+    { const S: &str = "com/roblox/universalapp/externalcontentsharing/JNIExternalContentSharingProtocol"; bus::assinar_id(crate::partilha::COPIAR, new("camada/PartilhaCopiar", K::Obj)); for (c, m) in crate::partilha::MENSAGENS { let i = n!(&format!("{S}.{m}"), class(S); ; R).and_then(text).unwrap_or_default(); if !i.is_empty() { bus::assinar_id(&i, new(&format!("camada/Partilha{c}"), K::Obj)) } } }
     // MainGameActivity.onCreate
     let mg = "com/roblox/client/startup/MainGameActivity";
     n!(&format!("{mg}.nativeSetAssetPath"), class(mg); s(&d.assets) => R; ());
@@ -160,6 +162,10 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
             Pedido::WebSaiu(id) => if web::saiu_janela(id) { eprintln!("[web] janela fechada pelo usuário"); bus::publicar(&wv("getProtocolName"), &wv("getHandleWindowCloseId"), "{}") },
             // como no Android: a janela web fecha, o motor fica sabendo, e só então recebe o link
             Pedido::WebLink(id, u) => if web::e_atual(id) { web::fechar(); bus::publicar(&wv("getProtocolName"), &wv("getHandleWindowCloseId"), "{}"); link = Some(u); janela::chamar() },
+            Pedido::Copiar(t, avisa) => { janela::copiar(&t); if avisa { crate::ajuda::avisar("copiado", "") } }
+            Pedido::Album(p, e) => { n!(&format!("{GL}.nativeImageSavedToAlbumFinished"), class(GL); s(&p) => R, e.is_empty() as u8 => u8, s(&e) => R; ()); }
+            // não há loja do Google aqui, e nada é imitado: abre a página oficial, e o jogo ouve que esta compra não foi feita
+            Pedido::Compra(j, p) => { println!("[loja] compra pelo aplicativo não existe aqui: página oficial de Robux no navegador"); crate::ajuda::robux(); n!(&format!("{GL}.nativeInGamePurchaseFinishedV2"), class(GL); 0 => u8, j => i64, s(&p) => R, s("") => R; ()); }
             Pedido::Vibra(m) => bus::resposta("HapticProtocol", m, if m == "GetMotors" { crate::vibra::MOTORES } else { "{\"supportsHaptics\":true}" }), Pedido::Chamar => janela::chamar(), Pedido::Link(u) => { link = Some(u); janela::chamar() } Pedido::Permissao(m, p) => { println!("[permissões] {m} {p:?}"); bus::resposta("PermissionsProtocol", m, &web::permissao(m, &p)) }
             Pedido::Encerrar => { encerrar(act, h, &d.files); web::fechar(); web::salvar(); cedo(boa, &d.data); println!("[7] fechado pelo launcher"); return }
             Pedido::Fechar => { web::fechar(); web::salvar(); return } Pedido::Reiniciar => {} } }

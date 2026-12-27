@@ -66,10 +66,12 @@ You also need your graphics driver's Vulkan package. `camada-android --conferir`
 | Rejoining after your internet drops | New; not yet tried in a real drop |
 | Encrypted session (off by default) | Tested against a simulated keyring only |
 | Importing from Sober/Cordial, Steam shortcut | Tested with sample files only |
+| Gallery of screenshots and recordings, system notices, copying and sharing links | Tested in a virtual display and against a test notification service. Drag a capture out of the launcher to share it (Wayland) |
+| Buying Robux | There is no Google store here and none is imitated: the button opens Roblox's own page in your browser, and the game is told that nothing was bought |
 | Several accounts at once, plugins, GameMode | Tested with two instances side by side |
 | Touchscreen: several fingers, tap, long press, pan, pinch and rotate | Implemented on Wayland and X11, never tried on a real screen |
 | G-Sync/FreeSync | Left to the desktop: full screen and "game" hint are there, but no VRR monitor was tested |
-| Microphone, choice of microphone and sound output | Works against a test sound server; voice chat in a real game not confirmed yet |
+| Microphone, choice of microphone and sound output | Works against a test sound server. Pick them in the launcher, also while the game is open: the list in Roblox's own menu is fixed in its engine and only shows the default. Voice chat in a real game not confirmed yet |
 | Discord Rich Presence | Tested only against a simulated Discord |
 | Hardware | One PC: Ubuntu-based, KDE, NVIDIA RTX 5070 Ti. AMD and Intel are untested |
 
@@ -79,7 +81,7 @@ CI also checks that the program finds its libraries on Ubuntu, Debian, Fedora an
 
 - Experimental frame target in the launcher's performance settings. Choose Game (Jogo) or set `CAMADA_FPS=0` to disable. The default is 240. After the first frame and on settings refresh, the runtime requests GoogleAndroidApp settings from Roblox via curl, decompresses with libzstd.so.1 and sets only `DFIntTaskSchedulerTargetFps` through nativeInitClientSettings. Inspired by [Cordial](https://github.com/luohoa97/cordial). The Android client may still cap at 60. Restart and check actual FPS with F8.
 - No ARM64: the loader is x86-64 only, and there is no ARM hardware to test on. No HDR: the Android engine draws in SDR.
-- No camera, video or purchases. The refresh rate is read once, at startup, from one monitor.
+- No VR, camera or face tracking, and no video decoding or clip recording of Roblox's own. The refresh rate is read once, at startup, from one monitor.
 - The text cursor always stays at the end of the field.
 - A new Roblox version can break things until camada-android is updated.
 
