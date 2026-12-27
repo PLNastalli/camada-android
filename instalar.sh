@@ -7,6 +7,8 @@
 #   ./instalar.sh --remover   tira o programa e o atalho (mantém o Roblox baixado e a sua sessão)
 set -euo pipefail
 REPO=PLNastalli/camada-android
+DONO="" # certificado de quem publica (base64), gravado pelo empacotar/assinar.sh; vazio: ainda não há chave e nada é conferido
+EXIGE=0 # 1 só depois de existir uma versão assinada
 BIN="$HOME/.local/bin/camada-android"; LAN="$HOME/.local/bin/camada-launcher"; D="${XDG_DATA_HOME:-$HOME/.local/share}"; AT="$D/applications/camada-android.desktop"; IC="$D/icons/hicolor/scalable/apps/camada-android.svg"
 AJ="${AT%.desktop}-jogo.desktop"; IJ="${IC%.svg}-jogo.svg" # o próprio programa cria estes dois: dão nome e ícone à janela do jogo na barra de tarefas
 if [ "${1:-}" = --links ]; then xdg-mime default camada-android.desktop x-scheme-handler/roblox x-scheme-handler/roblox-player; echo "Pronto: os links do Roblox abrem no camada-android."; exit; fi
@@ -19,11 +21,18 @@ for l in libEGL.so.1 libGLESv2.so.2 libX11.so.6 libXrandr.so.2 libcairo.so.2 lib
 command -v bwrap >/dev/null || falta+=("bubblewrap (isolamento)")
 [ ${#falta[@]} = 0 ] || echo "Aviso: não encontrei ${falta[*]}. Veja os pacotes necessários no README."
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+assinatura() { # confere quem assinou a lista de somas que está em $T
+  [ -n "$DONO" ] || return 0
+  if ! command -v openssl >/dev/null; then [ "$EXIGE" = 0 ] || { echo "Instale o openssl primeiro: ele confere a assinatura da versão."; return 1; }; echo "Aviso: sem o openssl, a assinatura da versão não foi conferida."; return 0; fi
+  if ! curl -fsSL --proto '=https' "$U/SHA256SUMS.sig" -o "$T/ass" 2>/dev/null; then [ "$EXIGE" = 0 ] || { echo "Esta versão ainda não foi assinada; nada foi trocado."; return 1; }; return 0; fi
+  base64 -d <<<"$DONO" | openssl x509 -inform DER -pubkey -noout > "$T/dono" && openssl dgst -sha256 -verify "$T/dono" -signature "$T/ass" "$T/SHA256SUMS" >/dev/null 2>&1 || { echo "A assinatura da versão não confere; nada foi trocado."; return 1; }
+}
 if [ "${1:-}" = --compilar ]; then
   P="$(dirname "$(readlink -f "$0")")"; "$P/compilar.sh"; "$P/compilar-launcher.sh"; cp "$P/android/target/x86_64-unknown-linux-gnu/release/camada-android" "$P/launcher/target/release/camada-launcher" "$T/"
 else
   U="https://github.com/$REPO/releases/latest/download"
   for f in camada-android camada-launcher SHA256SUMS; do curl -fsSL --proto '=https' "$U/$f" -o "$T/$f"; done
+  assinatura || exit 1
   # a lista também traz o AppImage e o Flatpak: confere só o que foi baixado, e exige que os dois estejam nela
   (cd "$T" && grep -E '^[0-9a-f]{64} [ *]camada-(android|launcher)$' SHA256SUMS > soma && [ "$(wc -l < soma)" = 2 ] && sha256sum -c --quiet soma) || { echo "O arquivo baixado não confere com a soma publicada; nada foi trocado."; exit 1; }
 fi

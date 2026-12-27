@@ -106,6 +106,6 @@ jobs:
         with: { path: codigo }
       - name: sem a proteção contra trapaças, nada é publicado
         run: chmod +x saida/camada-android && codigo/conferir-protecao.sh saida/camada-android
-      - run: cd saida && sha256sum camada-android camada-launcher camada-android-x86_64.AppImage camada-android.flatpak > SHA256SUMS && cat SHA256SUMS
+      - run: cd saida && { echo "# versao $GITHUB_REF_NAME"; sha256sum camada-android camada-launcher camada-android-x86_64.AppImage camada-android.flatpak; } > SHA256SUMS && cat SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" saida/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
         env: { GH_TOKEN: "${{ github.token }}" }

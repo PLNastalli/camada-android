@@ -2,6 +2,9 @@
 /dados/
 /apk/
 /tela.png
+# chave da assinatura das versões: fica só com quem publica
+*.pem
+*.key
 *.apk
 *.xapk
 *.apkm
