@@ -11,7 +11,7 @@ pub fn entender(m: &str) -> Option<Aviso> { if !m.contains("[FLog::") { return N
     if m.contains("Lost connection with reason") || m.contains("ID_CONNECTION_LOST") || m.contains("[FLog::Network] Connection lost") { return Some(Aviso::Caiu) }
     if m.contains("Sending disconnect with reason") { return Some(Aviso::Saiu) } None }
 pub fn registro(m: &str) { let Some(a) = entender(m) else { return }; let mut g = E.lock().unwrap(); let e = g.get_or_insert_default();
-    match a { Aviso::Entrou(l) => { anotar(e, true); e.lugar = Some((l, Instant::now())); e.caiu = None; drop(g); anotar_lugar(l, 0) } Aviso::Caiu => if e.lugar.is_some() && e.caiu.is_none() { e.caiu = Some(Instant::now()) },
+    match a { Aviso::Entrou(l) => { anotar(e, true); e.lugar = Some((l, Instant::now())); e.caiu = None; *ENTROU.lock().unwrap() = Some(Instant::now()); drop(g); anotar_lugar(l, 0) } Aviso::Caiu => if e.lugar.is_some() && e.caiu.is_none() { e.caiu = Some(Instant::now()) },
         // o motor também manda isto logo depois de perder a conexão
         Aviso::Saiu => if e.caiu.is_none() { anotar(e, true) } } }
 fn anotar(e: &mut Est, fim: bool) { if let Some((l, t)) = e.lugar { let s = t.elapsed().as_secs(); anotar_lugar(l, s); e.lugar = if fim { None } else { Some((l, Instant::now())) } } }
@@ -29,8 +29,12 @@ pub fn iniciar() { let volta = crate::ajustes::ligado("CAMADA_RECONECTAR", true)
         if let (true, Some(c), Some((l, _))) = (volta, e.caiu, e.lugar) { if bons >= 2 && ag.duration_since(c).as_secs() >= 5 { e.voltas.retain(|v| ag.duration_since(*v).as_secs() < 900); let sim = deve_voltar(c, e.sem_rede, ag, e.voltas.len()); anotar(e, true); e.caiu = None;
             if sim { e.voltas.push(ag); println!("[rede] a internet voltou; entrando de novo no jogo {l}"); crate::java::pede(crate::java::Pedido::Link(format!("roblox://experiences/start?placeId={l}"))) } else { println!("[rede] a desconexão não foi por queda da internet; não vou entrar de novo") } } } }
     std::thread::sleep(Duration::from_secs(if caiu { 2 } else { 5 })) } }); }
+/// Há uma partida aberta?
+pub fn jogando() -> bool { E.lock().unwrap().as_ref().is_some_and(|e| e.lugar.is_some()) }
+/// Carregando: os primeiros 30 s depois de entrar. O motor monta o jogo um pouco por quadro, então segurar os quadros atrasaria a entrada.
+static ENTROU: Mutex<Option<Instant>> = Mutex::new(None);
 /// Com a janela em segundo plano por mais de 3 s (um aviso que rouba o foco não conta), desenha menos (CAMADA_FPS_FUNDO, 0 desliga). O som e a conexão continuam.
-pub fn ritmo() { static L: std::sync::OnceLock<u64> = std::sync::OnceLock::new(); static U: Mutex<Option<Instant>> = Mutex::new(None); static F: Mutex<Option<Instant>> = Mutex::new(None); { let mut f = F.lock().unwrap(); if FOCO.load(SeqCst) { *f = None; return } if f.get_or_insert_with(Instant::now).elapsed().as_secs() < 3 { return } } let l = *L.get_or_init(|| std::env::var("CAMADA_FPS_FUNDO").ok().and_then(|v| v.parse().ok()).unwrap_or(30).min(240)); if l == 0 { return }
+pub fn ritmo() { static L: std::sync::OnceLock<u64> = std::sync::OnceLock::new(); static U: Mutex<Option<Instant>> = Mutex::new(None); static F: Mutex<Option<Instant>> = Mutex::new(None); { let mut f = F.lock().unwrap(); if FOCO.load(SeqCst) { *f = None; return } if f.get_or_insert_with(Instant::now).elapsed().as_secs() < 3 { return } } if ENTROU.lock().unwrap().is_some_and(|t| t.elapsed().as_secs() < 30) { return } let l = *L.get_or_init(|| std::env::var("CAMADA_FPS_FUNDO").ok().and_then(|v| v.parse().ok()).unwrap_or(30).min(240)); if l == 0 { return }
     let mut u = U.lock().unwrap(); let q = Duration::from_micros(1_000_000 / l); if let Some(p) = *u { let d = p.elapsed(); if d < q { std::thread::sleep(q - d) } } *u = Some(Instant::now()); }
 #[cfg(test)] mod t { use super::*;
     #[test] fn mensagens() { assert_eq!(entender("2026-12-27T14:16:10Z,61.1,49,6 [FLog::Output] ! Joining game 'ab-12' place 6884319169 at 10.0.0.1"), Some(Aviso::Entrou(6884319169))); assert_eq!(entender("[FLog::Network] Lost connection with reason : x"), Some(Aviso::Caiu)); assert_eq!(entender("[FLog::Network] Sending disconnect with reason: 285"), Some(Aviso::Saiu)); assert_eq!(entender("! Joining game 'a' place 1 at"), None);

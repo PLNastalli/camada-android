@@ -135,7 +135,7 @@ A plugin is a separate program that receives notices, one JSON line at a time. I
 
 ## Options
 
-`camada-android --ajuda` lists every option (in Portuguese). Environment variables, which take priority over the launcher's settings:
+`camada-android` opens the launcher, and `camada-android --jogar` starts Roblox directly. `camada-android --ajuda` lists every option (in Portuguese). Environment variables, which take priority over the launcher's settings:
 
 | Variable | Effect |
 |---|---|

@@ -51,7 +51,7 @@ Actions=jogar;
 
 [Desktop Action jogar]
 Name=Jogar direto
-Exec="$BIN"
+Exec="$BIN" --jogar
 S
 echo "Pronto. Abra \"Roblox (camada-android)\" no menu de aplicativos, ou execute: $ABRE"
 echo "Na primeira vez que você clicar em Jogar, ele baixa o Roblox (cerca de 240 MB)."
