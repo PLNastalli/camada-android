@@ -52,7 +52,7 @@ unsafe fn compor(q: usize, pi: *const Pres, foto: bool, video: bool, img: Option
     if d!(dev, c"vkEndCommandBuffer", (usize) -> c_int)(cmd) != 0 { return None } d!(dev, c"vkResetFences", (usize, U, *const H) -> c_int)(dev, 1, &v.cerca); let est = vec![0x1000; pi.nw as usize]; let e = Envio { t: 4, next: z, nw: pi.nw, w: pi.w, est: est.as_ptr(), nc: 1, c: &cmd, ns: 1, s: &v.sem };
     if d!(dev, c"vkQueueSubmit", (usize, U, *const Envio, H) -> c_int)(q, 1, &e, v.cerca) != 0 { eprintln!("[quadro] vkQueueSubmit falhou"); return None } if tira { v.pend = Some((foto, video)); if foto { espera(dev, 1, &v.cerca, 1, 1_000_000_000); colher(v, w, h, bgr) } } Some(v.sem) }
 /// O vídeo é recolhido quando a mesma imagem volta a ser usada: assim o jogo não espera a cópia.
-unsafe fn colher(v: &mut Vaga, w: U, h: U, bgr: bool) { if let (Some((f, g)), Some(b)) = (v.pend.take(), &v.tira) { let d = std::slice::from_raw_parts(b.p as *const u8, (w * h * 4) as usize).to_vec(); captura::entregar(f, g, w as usize, h as usize, bgr, d) } }
+unsafe fn colher(v: &mut Vaga, w: U, h: U, bgr: bool) { if let (Some((f, g)), Some(b)) = (v.pend.take(), &v.tira) { let d = std::slice::from_raw_parts(b.p as *const u8, (w * h * 4) as usize); let d = captura::copia(d); captura::entregar(f, g, w as usize, h as usize, bgr, d) } }
 /// Apresenta trocando os semáforos de espera pelo nosso.
 pub unsafe fn apresentar(p: usize, q: usize, i: P, sem: H) -> c_int { let o = &*(i as *const Pres); let n = Pres { t: o.t, next: o.next, nw: 1, w: &sem, ns: o.ns, sw: o.sw, idx: o.idx, res: o.res }; std::mem::transmute::<usize, unsafe extern "C" fn(usize, *const Pres) -> c_int>(p)(q, &n) }
 
