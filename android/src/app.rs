@@ -103,7 +103,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
     println!("[6] superfície entregue ao motor ({w}x{hh})");
     if crate::ajustes::ligado("CAMADA_TELA_CHEIA", false) { janela::tela_cheia() } let (mut alt, mut shift) = (false, false); let mut ensaio = std::env::args().any(|a| a == "--testar-captura") as u8; crate::plugins::avisar("sessao", "{\"evento\":\"sessao\",\"estado\":\"abriu\"}");
     use std::io::Write; let _ = std::io::stdout().flush();
-    let t0 = std::time::Instant::now(); let (mut mx, mut my) = (0f32, 0f32); let mut salvo = t0; let mut pintado = t0; let mut mudou: Option<std::time::Instant> = None; let mut caixa: Option<(i64, String, bool, janela::Caixa)> = None; let mut preso: Option<(c_int, c_int, bool)> = None; let mut direito: Option<(c_int, c_int)> = None; let mut caixa_velha = false;
+    let t0 = std::time::Instant::now(); let (mut mx, mut my) = (0f32, 0f32); let mut salvo = t0; let mut pintado = t0; let mut troca = Troca::default(); let mut caixa: Option<(i64, String, bool, janela::Caixa)> = None; let mut preso: Option<(c_int, c_int, bool)> = None; let mut direito: Option<(c_int, c_int)> = None; let mut caixa_velha = false;
     let f = |m: &str| nat(m).unwrap_or(0);
     let key = f(&format!("{GL}.nativePassKeyEvent")); let mv = f(&format!("{IN}.nativePassMouseMove")); let bt = f(&format!("{IN}.nativePassMouseButton")); let wh = f(&format!("{IN}.nativePassMouseWheel")); let lk = f(&format!("{IN}.nativeGetMainWindowIsMouseLockedCenter"));
     let (e, cg, ci) = (jni::env(), class(GL), class(IN)); let mut pronto = false;
@@ -158,9 +158,10 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
         if quer != preso { let antes = preso; preso = quer; if antes.is_some() != quer.is_some() { janela::prender(quer.is_some()) } if crate::verbose() { eprintln!("[mouse] {quer:?}") }
             // ao soltar o botão direito, o ponteiro volta para onde foi apertado, como no Roblox de PC
             if let Some((x, y, _)) = quer.or(antes) { janela::levar(x, y); if quer.is_none() { let z = janela::escala(); (mx, my) = (x as f32 / z, y as f32 / z); let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); f(e, ci, mx, my, 0.0, 0.0) } } }
-        // arrastar a borda gera muitos tamanhos: espera parar. O motor só refaz o quadro principal quando recebe a superfície de novo, como numa rotação de tela
-        if mudou.is_some_and(|t| t.elapsed().as_millis() >= 250) { mudou = None; let (w, hh) = android::size();
-            n!(&ga("onSurfaceDestroyedNative"), act; h => i64; ()); n!(&ga("onSurfaceCreatedNative"), act; h => i64, surface() => R; ());
+        let passo = troca.passo(std::time::Instant::now(), crate::vulkan::cadeia().is_some(), || crate::vulkan::cadeia() == Some(android::size()) && crate::jogo::cena(android::size()));
+        if passo == Passo::Seguiu { println!("[janela] {}x{} sem refazer a tela", android::size().0, android::size().1) }
+        if matches!(passo, Passo::Avisar | Passo::Refazer) { let (w, hh) = android::size();
+            if passo == Passo::Refazer { println!("[janela] {w}x{hh}: refazendo a tela"); n!(&ga("onSurfaceDestroyedNative"), act; h => i64; ()); n!(&ga("onSurfaceCreatedNative"), act; h => i64, surface() => R; ()); }
             n!(&ga("onSurfaceChangedNative"), act; h => i64, surface() => R, 1 => c_int, w => c_int, hh => c_int; ());
             n!(&ga("onContentRectChangedNative"), act; h => i64, 0 => c_int, 0 => c_int, w => c_int, hh => c_int; ()); n!(&ga("onConfigurationChangedNative"), act; h => i64, config() => R; ()); }
         // redesenha a caixa de texto: o conteúdo se perde se a janela sair da tela
@@ -170,7 +171,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
         let z = janela::escala(); for ev in janela::eventos() {
             match ev {
                 Ev::Close => { encerrar(act, h, &d.files); web::fechar(); web::salvar(); println!("[7] janela fechada"); return }
-                Ev::Size(..) => mudou = Some(std::time::Instant::now()),
+                Ev::Size(..) => troca.mudou(std::time::Instant::now()),
                 Ev::Focus(on) => { foco = on; (alt, shift) = (false, false); crate::jogo::FOCO.store(on, std::sync::atomic::Ordering::SeqCst); n!(&ga("onWindowFocusChangedNative"), act; h => i64, on as u8 => u8; ()); }
                 _ if !pronto => {}
                 Ev::Move(x, y) => { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); let (x, y) = (x as f32 / z, y as f32 / z);
@@ -200,6 +201,17 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
         }
     }
 }
+/// O que fazer depois que a janela muda de tamanho.
+#[derive(Debug, PartialEq)] enum Passo { Nada, Avisar, Seguiu, Refazer }
+/// Arrastar a borda gera muitos tamanhos: espera parar 250 ms. No Vulkan o motor refaz sozinho a imagem no tamanho novo, então basta avisar. Tirar e devolver a superfície, como numa rotação de tela, faz ele desligar a placa,
+/// recompilar os shaders e recarregar as texturas: a tela pisca. Isso fica para o OpenGL, em que o motor ignora o aviso, e para quando ele não acompanha em 1,5 s.
+#[derive(Default)] struct Troca { mudou: Option<std::time::Instant>, avisou: Option<std::time::Instant> }
+impl Troca {
+    fn mudou(&mut self, t: std::time::Instant) { *self = Troca { mudou: Some(t), avisou: None } }
+    fn passo(&mut self, agora: std::time::Instant, vulkan: bool, seguiu: impl Fn() -> bool) -> Passo { let passou = |t: std::time::Instant| agora.duration_since(t).as_millis();
+        if let Some(t) = self.mudou { if passou(t) < 250 { return Passo::Nada } self.mudou = None; if !vulkan { return Passo::Refazer } self.avisou = Some(agora); return Passo::Avisar }
+        let Some(t) = self.avisou else { return Passo::Nada }; let r = if seguiu() { Passo::Seguiu } else if passou(t) >= 1500 { Passo::Refazer } else { return Passo::Nada }; self.avisou = None; r }
+}
 /// Posição contada ao motor com o ponteiro preso: parada no centro, ou andando dentro da janela enquanto o botão direito está apertado.
 fn anda(m: (f32, f32), a: (f32, f32), d: (f32, f32), centro: bool, z: f32) -> (f32, f32) { if centro { return a } let (w, h) = android::size(); ((m.0 + d.0).clamp(0.0, (w - 1).max(0) as f32 / z), (m.1 + d.1).clamp(0.0, (h - 1).max(0) as f32 / z)) }
 /// Edição simples da caixa de texto ativa: o conteúdo inteiro é reenviado a cada tecla. Devolve true quando a edição termina.
@@ -215,5 +227,15 @@ pub fn tecla(k: u32) -> c_int { match k {
     0xff52 => 19, 0xff54 => 20, 0xff51 => 21, 0xff53 => 22, 0x20 => 62, 0xff0d => 66, 0xff8d => 160, 0xff08 => 67, 0xffff => 112, 0xff09 | 0xfe20 => 61, 0xff1b => 111,
     0xffe1 => 59, 0xffe2 => 60, 0xffe3 => 113, 0xffe4 => 114, 0xffe9 => 57, 0xffea | 0xfe03 => 58, 0x2c => 55, 0x2e => 56, 0x2d => 69, 0x3d => 70, 0x5b => 71, 0x5d => 72, 0x5c => 73, 0x3b => 74, 0x27 => 75, 0x2f => 76, 0x60 => 68,
     0xff55 => 92, 0xff56 => 93, 0xff50 => 122, 0xff57 => 123, 0xffbe..=0xffc9 => k as c_int - 0xffbe + 131, _ => 0 } }
-#[cfg(test)] mod t { #[test] fn teclas() { use super::tecla; assert_eq!((tecla(0x77), tecla(0x57), tecla(0x20), tecla(0xffbe), tecla(0x31)), (51, 51, 62, 131, 8)); } }
+#[cfg(test)] mod t { use super::{Passo::*, Troca}; use std::time::{Duration, Instant};
+    #[test] fn troca_de_tamanho() { let t = Instant::now(); let em = |ms| t + Duration::from_millis(ms); let mut x = Troca::default(); assert_eq!(x.passo(t, true, || true), Nada);
+        // Vulkan: vários tamanhos seguidos viram um aviso só, e a tela não é refeita
+        x.mudou(em(0)); x.mudou(em(200)); assert_eq!((x.passo(em(300), true, || false), x.passo(em(450), true, || false), x.passo(em(460), true, || false), x.passo(em(500), true, || true)), (Nada, Avisar, Nada, Seguiu)); assert_eq!(x.passo(em(9000), true, || false), Nada);
+        // o motor não acompanhou: refaz uma vez só
+        x.mudou(em(0)); assert_eq!((x.passo(em(250), true, || false), x.passo(em(1700), true, || false), x.passo(em(1750), true, || false), x.passo(em(1800), true, || false)), (Avisar, Nada, Refazer, Nada));
+        // um tamanho novo no meio da espera começa tudo de novo
+        x.mudou(em(0)); x.passo(em(250), true, || false); x.mudou(em(1740)); assert_eq!((x.passo(em(1750), true, || true), x.passo(em(1990), true, || false)), (Nada, Avisar));
+        // OpenGL: sempre refaz
+        x.mudou(em(0)); assert_eq!((x.passo(em(250), false, || true), x.passo(em(260), false, || true)), (Refazer, Nada)); }
+    #[test] fn teclas() { use super::tecla; assert_eq!((tecla(0x77), tecla(0x57), tecla(0x20), tecla(0xffbe), tecla(0x31)), (51, 51, 62, 131, 8)); } }
 #[allow(unused)] fn _u() { let _ = java::uptime; }

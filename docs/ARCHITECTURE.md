@@ -38,7 +38,8 @@
 
 - **No crates, no headers.** System libraries are opened with `dlopen`, so a missing optional one only disables a feature.
 - **Java objects** use reference counting. A freed object waits two seconds in quarantine, because the engine sometimes reads one just after releasing it. `CAMADA_OBJETOS=1` prints the live objects by class on exit.
-- **Vulkan** calls go straight to the system driver. Only what involves the Android window is translated. If the graphics card can't present to the window, OpenGL ES is used.
+- **Vulkan** calls go straight to the system driver. Only what involves the Android window is translated. If the graphics card can't present to the window, OpenGL ES is used. Driver functions are looked up per device and never kept: when the engine rebuilds its renderer, Mesa's driver is unloaded and comes back at another address.
+- **Resizing:** with Vulkan the engine rebuilds only its images, so it just gets the new size. The surface is taken away and handed over again, which makes the engine rebuild everything, only with OpenGL ES or if the engine doesn't follow within 1.5 s.
 - **Shader cache:** the driver's cache is kept in `dados/cache-gpu`, so it survives the sandbox and updates.
 - **Input:** the main loop wakes up as soon as the display server sends something.
 - **Links** from the website carry a login ticket. It is discarded, and the session already open here is used.
@@ -47,5 +48,5 @@
 
 `./compilar.sh testar` runs the unit tests. Extra ones:
 
-- `CAMADA_TESTE_TELA=1` tests raw mouse input and needs an X11 display, such as Xvfb.
+- `CAMADA_TESTE_TELA=1` tests raw mouse input and rebuilding the Vulkan device. It needs an X11 display, such as Xvfb, and a Vulkan driver, such as Mesa's lavapipe.
 - `CAMADA_TESTE_APK=file` checks the signature code against a real Roblox APK.

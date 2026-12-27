@@ -15,9 +15,13 @@ struct Buf { b: H, m: H, p: usize, tam: usize }
 struct Vaga { cmd: usize, cerca: H, sem: H, poe: Option<Buf>, ver: H, tira: Option<Buf>, pend: Option<(bool, bool)> }
 struct Cad { dev: usize, sw: H, imgs: Vec<H>, w: U, h: U, bgr: bool, pool: H, v: Vec<Vaga> }
 static C: Mutex<Option<Cad>> = Mutex::new(None);
-/// Família da fila em que o motor apresenta.
-static FILAS: Mutex<Vec<(usize, U)>> = Mutex::new(vec![]);
-pub fn fila(q: usize, f: U) { let mut v = FILAS.lock().unwrap(); if !v.iter().any(|x| x.0 == q) { v.push((q, f)) } }
+/// Cada fila que o motor pegou, com a família e o dispositivo dela.
+static FILAS: Mutex<Vec<(usize, U, usize)>> = Mutex::new(vec![]);
+pub fn fila(q: usize, f: U, d: usize) { let mut v = FILAS.lock().unwrap(); v.retain(|x| x.0 != q); v.push((q, f, d)) }
+/// Dispositivo de uma fila.
+pub fn dono(q: usize) -> Option<usize> { FILAS.lock().unwrap().iter().find(|x| x.0 == q).map(|x| x.2) }
+/// O dispositivo vai deixar de existir: solta o que era dele.
+pub unsafe fn esquecer(d: usize) { let mut g = C.lock().unwrap(); if g.as_ref().is_some_and(|c| c.dev == d) { soltar(g.take().unwrap()); } FILAS.lock().unwrap().retain(|x| x.2 != d) }
 macro_rules! d { ($d:expr, $n:literal, ($($a:ty),*) -> $r:ty) => {{ let p = crate::vulkan::do_dev($n, $d)?; std::mem::transmute::<usize, unsafe extern "C" fn($($a),*) -> $r>(p) }} }
 /// Formatos de 4 bytes: RGBA (37, 43) e BGRA (44, 50).
 pub fn serve(fmt: U) -> bool { matches!(fmt, 37 | 43 | 44 | 50) }

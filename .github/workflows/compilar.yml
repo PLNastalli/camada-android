@@ -8,12 +8,14 @@ jobs:
     runs-on: ubuntu-22.04 # glibc antiga: o programa roda em distribuições de 2022 em diante
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 libxi6 bubblewrap
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 libxi6 bubblewrap libvulkan1 mesa-vulkan-drivers libcairo2
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: for f in *.sh empacotar/*.sh; do bash -n "$f"; done
       - run: ./compilar.sh testar
       - name: mouse bruto numa tela virtual
         run: env -u WAYLAND_DISPLAY CAMADA_TESTE_TELA=1 xvfb-run -a ./compilar.sh testar mouse_bruto
+      - name: motor refazendo o Vulkan numa tela virtual
+        run: env -u WAYLAND_DISPLAY CAMADA_TESTE_TELA=1 xvfb-run -a ./compilar.sh testar refaz_tudo -- --nocapture
       - run: ./compilar.sh
       - name: isolamento
         run: |
