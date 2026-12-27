@@ -1,4 +1,4 @@
-//! Meta do escalonador, separada do VSync e do limite em segundo plano.
+//! Scheduler target, separate from VSync and from the background limit.
 use crate::c::{dlopen, dlsym, P};
 use std::{sync::{atomic::{AtomicBool, Ordering}, mpsc}, time::{Duration, Instant}};
 
@@ -16,8 +16,8 @@ fn alvo(valor: &str) -> Option<u32> {
     valor.parse::<u32>().ok().filter(|n| matches!(*n, 30 | 60 | 90 | 120 | 144 | 165 | 180 | 240))
 }
 
-// Percorre o JSON sem reserializar números ou strings de outros ajustes.
-// Guarda apenas os limites do valor selecionado, em bytes do documento original.
+// Walks the JSON without re-serializing the numbers or strings of other settings.
+// Keeps only the bounds of the selected value, in bytes of the original document.
 struct Json<'a> {
     bytes: &'a [u8],
     i: usize,
@@ -35,7 +35,7 @@ impl Json<'_> {
         while matches!(self.bytes.get(self.i), Some(b' ' | b'\n' | b'\r' | b'\t')) { self.i += 1 }
     }
 
-    // As duas chaves procuradas são ASCII. Compare também escapes \u00XX.
+    // Both keys searched for are ASCII. Compares \u00XX escapes too.
     fn texto(&mut self, chave: &[u8]) -> Option<bool> {
         if !self.tem(b'"') { return None }
         let mut iguais = true;
@@ -145,7 +145,7 @@ fn buscar(fps: u32) -> Option<String> {
         "--max-time", "10", "--max-filesize", "4194304", URL]).output().ok()?;
     if !r.status.success() || r.stdout.len() > 4194304 { return None }
     let mut buf = vec![0u8; MAX];
-    // libzstd é opcional. ZSTD_decompress devolve um size_t > capacidade em caso de erro.
+    // libzstd is optional. ZSTD_decompress returns a size_t > capacity on error.
     let n = unsafe {
         static FUN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         let ptr = *FUN.get_or_init(|| {
@@ -179,7 +179,7 @@ impl Meta {
         self.ultima.is_some_and(|t| t.elapsed() < Duration::from_secs(15))
     }
 
-    // Uma consulta por vez, fora do laço gráfico. Nunca reaplica uma cópia antiga do CDN.
+    // One request at a time, outside the graphics loop. Never reapplies an old copy from the CDN.
     pub fn receber(&mut self) -> Option<String> {
         if let Some(rx) = &self.resposta {
             let doc = match rx.try_recv() {
@@ -187,7 +187,7 @@ impl Meta {
                 res => res.ok().flatten(),
             };
             self.resposta = None;
-            if doc.is_none() { eprintln!("[fps] CDN ou libzstd indisponível, mantendo ajustes do jogo"); }
+            if doc.is_none() { eprintln!("[fps] CDN or libzstd unavailable, keeping the game's settings"); }
             return doc;
         }
         if self.aguardar() { return None }
@@ -229,7 +229,7 @@ use super::*;
  assert!(ajustar(r#"{"applicationSettings":{"x":1}"#,240).is_none());
 }
 #[test]
-fn limites_e_atualizacao() {
+fn limits_and_update() {
     for n in [30, 60, 90, 120, 144, 165, 180, 240] {
         assert_eq!(alvo(&n.to_string()), Some(n));
     }
@@ -242,7 +242,7 @@ fn limites_e_atualizacao() {
     assert!(ATUALIZOU.swap(false, Ordering::Relaxed));
 }
 #[test]
-fn estrutura_json() {
+fn json_structure() {
     for invalido in [
         r#"{"applicationSettings":{},"applicationSettings":{}}"#,
         r#"{"applicationSettings":{"DFIntTaskSchedulerTargetFps":1,"DFIntTaskSchedulerTargetFps":2}}"#,

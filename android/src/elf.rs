@@ -1,4 +1,4 @@
-//! Carregador de bibliotecas ELF x86-64 do Android.
+//! Loader for Android's x86-64 ELF libraries.
 use crate::c::*;
 use std::sync::OnceLock;
 
@@ -13,14 +13,14 @@ fn u16a(d: &[u8], o: usize) -> u16 { u16::from_le_bytes(d[o..o + 2].try_into().u
 fn u32a(d: &[u8], o: usize) -> u32 { u32::from_le_bytes(d[o..o + 4].try_into().unwrap()) }
 fn u64a(d: &[u8], o: usize) -> u64 { u64::from_le_bytes(d[o..o + 8].try_into().unwrap()) }
 
-/// Relocações compactadas do Android ("APS2").
+/// Android's packed relocations ("APS2").
 pub fn aps2(d: &[u8]) -> Result<Vec<Rela>, String> {
-    if d.get(..4) != Some(b"APS2") { return Err("relocações: assinatura APS2 ausente".into()); }
+    if d.get(..4) != Some(b"APS2") { return Err("relocations: APS2 signature missing".into()); }
     let mut p = 4;
     let mut n = || -> Result<i64, String> {
         let (mut v, mut s) = (0i64, 0);
         loop {
-            let b = *d.get(p).ok_or("relocações truncadas")?; p += 1;
+            let b = *d.get(p).ok_or("truncated relocations")?; p += 1;
             if s < 64 { v |= ((b & 0x7f) as i64) << s; }
             s += 7;
             if b & 0x80 == 0 { if s < 64 && b & 0x40 != 0 { v |= -1i64 << s; } return Ok(v); }
@@ -30,7 +30,7 @@ pub fn aps2(d: &[u8]) -> Result<Vec<Rela>, String> {
     let mut out = Vec::new();
     while (out.len() as i64) < total {
         let count = n()?; let fl = n()?;
-        if count <= 0 || count > total - out.len() as i64 { return Err("relocações: grupo inválido".into()); }
+        if count <= 0 || count > total - out.len() as i64 { return Err("relocations: invalid group".into()); }
         let delta = if fl & 2 != 0 { n()? } else { 0 };
         if fl & 1 != 0 { info = n()?; }
         if fl & 8 == 0 { add = 0 } else if fl & 4 != 0 { add = add.wrapping_add(n()?) }
@@ -48,33 +48,33 @@ pub struct Report { pub relocs: usize, pub missing: Vec<String> }
 
 pub unsafe fn load(path: &str, resolve: &dyn Fn(&str) -> Option<usize>, stub: &dyn Fn(&str) -> usize) -> Result<(Lib, Report), String> {
     let f = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
-    // só os cabeçalhos: o resto da biblioteca (mais de 100 MB) é mapeado, sem passar pela memória
-    let le = |o: usize, n: usize| -> Result<Vec<u8>, String> { use std::os::unix::fs::FileExt; let mut b = vec![0; n]; f.read_exact_at(&mut b, o as u64).map(|_| b).map_err(|_| "cabeçalhos truncados".to_string()) }; let d = le(0, 64)?;
-    if &d[..6] != b"\x7fELF\x02\x01" || u16a(&d, 18) != 62 || u16a(&d, 16) != 3 { return Err("não é uma biblioteca ELF x86-64".into()); }
+    // only the headers: the rest of the library (more than 100 MB) is mapped, without going through memory
+    let le = |o: usize, n: usize| -> Result<Vec<u8>, String> { use std::os::unix::fs::FileExt; let mut b = vec![0; n]; f.read_exact_at(&mut b, o as u64).map(|_| b).map_err(|_| "truncated headers".to_string()) }; let d = le(0, 64)?;
+    if &d[..6] != b"\x7fELF\x02\x01" || u16a(&d, 18) != 62 || u16a(&d, 16) != 3 { return Err("not an x86-64 ELF library".into()); }
     let (pho, phn) = (u64a(&d, 32) as usize, u16a(&d, 56) as usize);
     let d = le(pho, phn * 56)?;
     let ph: Vec<(u32, u32, [usize; 4])> = (0..phn).map(|i| { let o = i * 56;
         (u32a(&d, o), u32a(&d, o + 4), [u64a(&d, o + 8) as usize, u64a(&d, o + 16) as usize, u64a(&d, o + 32) as usize, u64a(&d, o + 40) as usize]) }).collect();
-    if ph.iter().any(|p| p.0 == 7) { return Err("segmento TLS nativo ainda não suportado".into()); }
+    if ph.iter().any(|p| p.0 == 7) { return Err("native TLS segment not supported yet".into()); }
     let up = |x: usize| (x + 4095) & !4095;
-    let size = up(ph.iter().filter(|p| p.0 == 1).map(|p| p.2[1] + p.2[3]).max().ok_or("sem segmentos")?);
-    // Reserva com alinhamento de 16 KiB
+    let size = up(ph.iter().filter(|p| p.0 == 1).map(|p| p.2[1] + p.2[3]).max().ok_or("no segments")?);
+    // Reservation aligned to 16 KiB
     let r = mmap(std::ptr::null_mut(), size + 0x4000, 0, 0x4022, -1, 0) as usize;
-    if r == usize::MAX { return Err("mmap falhou".into()); }
+    if r == usize::MAX { return Err("mmap failed".into()); }
     let base = (r + 0x3fff) & !0x3fff;
     use std::os::fd::AsRawFd;
     let prot = |f: u32| ((f & 4) >> 2 | (f & 2) | (f & 1) << 2) as c_int;
     for (_, fl, [off, va, fsz, msz]) in ph.iter().filter(|p| p.0 == 1) {
         let pg = va & !4095; let skew = va - pg;
-        if off & 4095 != skew { return Err("segmento desalinhado".into()); }
+        if off & 4095 != skew { return Err("misaligned segment".into()); }
         let fend = up(va + fsz);
-        if mmap((base + pg) as P, fend - pg, prot(*fl), 0x12, f.as_raw_fd(), (off - skew) as i64) as usize == usize::MAX { return Err("mmap de segmento falhou".into()); }
+        if mmap((base + pg) as P, fend - pg, prot(*fl), 0x12, f.as_raw_fd(), (off - skew) as i64) as usize == usize::MAX { return Err("segment mmap failed".into()); }
         if fl & 2 != 0 { std::ptr::write_bytes((base + va + fsz) as *mut u8, 0, fend - (va + fsz)); }
         let mend = up(va + msz);
         if mend > fend { mmap((base + fend) as P, mend - fend, prot(*fl), 0x32, -1, 0); }
     }
     let rd = |a: usize| *((base + a) as *const u64);
-    let dy = ph.iter().find(|p| p.0 == 2).ok_or("sem segmento dinâmico")?.2;
+    let dy = ph.iter().find(|p| p.0 == 2).ok_or("no dynamic segment")?.2;
     let mut t = std::collections::HashMap::new();
     for i in 0..dy[2] / 16 { let k = rd(dy[1] + i * 16); if k == 0 { break } t.entry(k).or_insert(rd(dy[1] + i * 16 + 8) as usize); }
     let g = |k: u64| t.get(&k).copied().unwrap_or(0);
@@ -84,7 +84,7 @@ pub unsafe fn load(path: &str, resolve: &dyn Fn(&str) -> Option<usize>, stub: &d
     for (a, n) in [(g(7), g(8)), (g(0x17), g(2))] { for i in 0..n / 24 { let o = a + i * 24; rel.push(Rela { off: rd(o), info: rd(o + 8), add: rd(o + 16) as i64 }); } }
     let mut cache: std::collections::HashMap<usize, usize> = Default::default();
     let mut missing = vec![]; let mut nsyms = 0;
-    // Número de símbolos: vem da tabela de hash (DT_HASH, ou a última cadeia da GNU_HASH)
+    // Number of symbols: comes from the hash table (DT_HASH, or the last chain of GNU_HASH)
     let w = |a: usize| *((base + a) as *const u32) as usize;
     if g(4) != 0 { nsyms = w(g(4) + 4); } else if g(0x6ffffef5) != 0 {
         let h = g(0x6ffffef5); let (nb, so, bl) = (w(h), w(h + 4), w(h + 8)); let bk = h + 16 + bl * 8;
@@ -102,9 +102,9 @@ pub unsafe fn load(path: &str, resolve: &dyn Fn(&str) -> Option<usize>, stub: &d
                     None => { missing.push(name.clone()); stub(&name) } } };
                 cache.insert(si, v); v } };
         }
-        if r.off as usize + 8 > size { return Err("relocação fora da imagem".into()); }
+        if r.off as usize + 8 > size { return Err("relocation outside the image".into()); }
         let w = (base + r.off as usize) as *mut usize;
-        *w = match ty { 8 => base.wrapping_add(r.add as usize), 6 | 7 => s, 1 => if s == 0 { 0 } else { s.wrapping_add(r.add as usize) }, 0 => continue, _ => return Err(format!("relocação tipo {ty} não suportada")) };
+        *w = match ty { 8 => base.wrapping_add(r.add as usize), 6 | 7 => s, 1 => if s == 0 { 0 } else { s.wrapping_add(r.add as usize) }, 0 => continue, _ => return Err(format!("relocation type {ty} not supported")) };
     }
     let relro = ph.iter().find(|p| p.0 == 0x6474e552).map(|p| ((base + p.2[1]) & !4095, (base + p.2[1] + p.2[3]) & !4095)).unwrap_or((0, 0));
     let init = (0..g(27) / 8).map(|i| rd(g(25) + i * 8) as usize).filter(|&x| x != 0 && x != usize::MAX).collect();
@@ -124,9 +124,9 @@ impl Lib {
 }
 #[cfg(test)]
 mod t { use super::*;
-    #[test] fn arquivos_ruins() { let p = std::env::temp_dir().join(format!("camada-elf{}", std::process::id())); let s = p.to_str().unwrap(); let erro = |d: &[u8]| { std::fs::write(&p, d).unwrap(); unsafe { load(s, &|_| None, &|_| 0) }.err().unwrap() }; assert_eq!(erro(b"\x7fELF"), "cabeçalhos truncados"); assert!(erro(&[0; 80]).contains("ELF")); let mut c = [0u8; 80]; c[..6].copy_from_slice(b"\x7fELF\x02\x01"); c[16] = 3; c[18] = 62; c[32] = 64; c[56] = 9; assert_eq!(erro(&c), "cabeçalhos truncados"); std::fs::remove_file(p).unwrap(); }
-    #[test] fn grupos() {
-        // 3 relocações: grupo de 2 (mesmo info e delta), depois 1 com adendo
+    #[test] fn bad_files() { let p = std::env::temp_dir().join(format!("camada-elf{}", std::process::id())); let s = p.to_str().unwrap(); let erro = |d: &[u8]| { std::fs::write(&p, d).unwrap(); unsafe { load(s, &|_| None, &|_| 0) }.err().unwrap() }; assert_eq!(erro(b"\x7fELF"), "truncated headers"); assert!(erro(&[0; 80]).contains("ELF")); let mut c = [0u8; 80]; c[..6].copy_from_slice(b"\x7fELF\x02\x01"); c[16] = 3; c[18] = 62; c[32] = 64; c[56] = 9; assert_eq!(erro(&c), "truncated headers"); std::fs::remove_file(p).unwrap(); }
+    #[test] fn groups() {
+        // 3 relocations: a group of 2 (same info and delta), then 1 with an addend
         let d = [b"APS2".as_slice(), &[3, 0x10, 2, 3, 8, 7, 1, 8, 4, 1, 0x7f]].concat();
         assert_eq!(aps2(&d).unwrap(), vec![Rela { off: 24, info: 7, add: 0 }, Rela { off: 32, info: 7, add: 0 }, Rela { off: 36, info: 1, add: -1 }]);
         assert!(aps2(b"APS2\x03").is_err());

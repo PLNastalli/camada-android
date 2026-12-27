@@ -1,4 +1,4 @@
-//! Declarações mínimas da glibc.
+//! Minimal glibc declarations.
 #![allow(non_camel_case_types)]
 pub use std::ffi::{c_char, c_int, c_long, c_void};
 pub type P = *mut c_void;

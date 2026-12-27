@@ -1,8 +1,8 @@
-# dados pessoais (sessão do Roblox) e arquivos do Roblox nunca entram aqui
+# personal data (Roblox session) and Roblox files never go in here
 /dados/
 /apk/
 /tela.png
-# chave da assinatura das versões: fica só com quem publica
+# the key that signs the releases: only the publisher has it
 *.pem
 *.key
 *.apk

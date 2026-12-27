@@ -1,4 +1,4 @@
-//! JavaVM/JNIEnv: modelo de objetos e tabela de funções. O comportamento das classes fica em java.rs.
+//! JavaVM/JNIEnv: object model and function table. The classes' behaviour is in java.rs.
 use crate::c::*;
 use std::{collections::{HashMap, VecDeque}, sync::{atomic::{AtomicBool, AtomicI64, Ordering::SeqCst}, Mutex}};
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -9,26 +9,26 @@ impl V {
     fn bits(self) -> usize { match self { V::I(x) => x as usize, V::F(f) => f.to_bits() as usize, V::D(f) => f.to_bits() as usize, V::L(x) => x } }
 }
 pub enum K { Class, Str(std::ffi::CString), Obj, Prim(Vec<u8>, usize), Arr(Vec<usize>), Map(Vec<(usize, usize)>), Buf(usize, i64) }
-/// Vive enquanto houver referências (`rc`): locais da thread, globais do código nativo e as de dentro de listas e campos.
+/// Lives while there are references (`rc`): the thread's locals, the native code's globals and the ones inside lists and fields.
 pub struct O { pub class: String, pub k: Mutex<K>, pub f: Mutex<HashMap<String, V>>, rc: AtomicI64, lixo: AtomicBool }
 pub struct M { pub class: String, pub name: String, pub sig: String, pub st: bool, pub args: Vec<u8>, pub ret: u8 }
 type E = P;
 type R = usize;
-/// Cria um objeto com uma referência local na thread atual, como o Java faz.
+/// Creates an object with a local reference on the current thread, as Java does.
 pub fn new(class: &str, k: K) -> R {
     for x in filhos(&k) { segura(x) } VIVOS.fetch_add(1, SeqCst); CRIADOS.fetch_add(1, SeqCst); conta(class, &k, 1);
     let o = Box::into_raw(Box::new(O { class: class.into(), k: Mutex::new(k), f: Default::default(), rc: AtomicI64::new(1), lixo: AtomicBool::new(false) })) as R;
     let _ = LOCAIS.try_with(|l| l.borrow_mut().v.push(o)); o
 }
-// ---- tempo de vida
+// ---- lifetime
 const FIXO: i64 = 1 << 40;
-/// CAMADA_OBJETOS=1: objetos vivos por classe, mostrados ao sair (para procurar vazamentos). Textos entram com o começo do conteúdo.
+/// CAMADA_OBJETOS=1: live objects by class, shown on exit (to look for leaks). Texts are listed with the start of their content.
 static CLASSES: Mutex<Option<HashMap<String, i64>>> = Mutex::new(None);
 fn conta(c: &str, k: &K, n: i64) { static L: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); if *L.get_or_init(|| std::env::var_os("CAMADA_OBJETOS").is_some()) { let c = if let K::Str(t) = k { format!("{c} {:?}", t.to_string_lossy().chars().take(24).collect::<String>()) } else { c.to_string() }; *CLASSES.lock().unwrap().get_or_insert_default().entry(c).or_default() += n; } }
 pub fn mostra_classes() { if let Some(m) = &*CLASSES.lock().unwrap() { let mut v: Vec<_> = m.iter().filter(|x| *x.1 > 1).collect(); v.sort_by_key(|x| -x.1); for (c, n) in v.iter().take(25) { println!("     {n:6} {c}") } } }
 pub static VIVOS: AtomicI64 = AtomicI64::new(0);
 pub static CRIADOS: AtomicI64 = AtomicI64::new(0);
-/// Referências locais da thread. `marca` é onde começa o quadro atual; `pilha` guarda as marcas de PushLocalFrame.
+/// The thread's local references. `marca` is where the current frame starts; `pilha` keeps the marks of PushLocalFrame.
 #[derive(Default)] struct Locais { v: Vec<R>, marca: usize, pilha: Vec<usize> }
 impl Locais { fn corta(&mut self, n: usize) -> Vec<R> { if n < self.v.len() { self.v.split_off(n) } else { vec![] } } }
 impl Drop for Locais { fn drop(&mut self) { for o in self.v.drain(..) { solta(o) } } }
@@ -36,13 +36,13 @@ thread_local! { static LOCAIS: std::cell::RefCell<Locais> = Default::default(); 
 fn filhos(k: &K) -> Vec<R> { match k { K::Arr(v) => v.clone(), K::Map(v) => v.iter().flat_map(|e| [e.0, e.1]).collect(), _ => vec![] } }
 pub fn segura(o: R) { if let Some(x) = obj(o) { x.rc.fetch_add(1, SeqCst); } }
 pub fn solta(o: R) { if let Some(x) = obj(o) { let n = x.rc.fetch_sub(1, SeqCst); if n <= 0 { x.rc.fetch_add(1, SeqCst); } else if n == 1 { descarta(o, x) } } }
-/// Objetos guardados em variáveis globais do Rust nunca saem da memória.
+/// Objects kept in Rust global variables never leave memory.
 pub fn fixo(o: R) -> R { if let Some(x) = obj(o) { x.rc.fetch_add(FIXO, SeqCst); } o }
-/// Só libera 2 s depois da última referência: outra thread pode ter acabado de ler o objeto de um campo ou de uma lista.
+/// Only frees 2 s after the last reference: another thread may have just read the object from a field or a list.
 fn descarta(o: R, x: &O) {
     static Q: Mutex<VecDeque<(std::time::Instant, R)>> = Mutex::new(VecDeque::new());
     if x.lixo.swap(true, SeqCst) { return }
-    // soltar um filho cai aqui de novo: sem esta marca, cada nível limpava mais 64 e uma fila grande estourava a pilha
+    // releasing a child lands here again: without this mark, each level cleaned 64 more and a long queue overflowed the stack
     thread_local! { static LIMPANDO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; } let dentro = LIMPANDO.replace(true);
     let mut velhos = vec![]; { let mut q = Q.lock().unwrap(); q.push_back((std::time::Instant::now(), o)); while !dentro && velhos.len() < 64 && q.front().is_some_and(|e| e.0.elapsed().as_millis() >= CARENCIA) { velhos.push(q.pop_front().unwrap().1) } }
     for o in velhos { let x = obj(o).unwrap();
@@ -53,13 +53,13 @@ fn descarta(o: R, x: &O) {
 const CARENCIA: u128 = if cfg!(test) { 20 } else { 2000 };
 fn local(o: R) -> R { if obj(o).is_some_and(|x| x.rc.load(SeqCst) < FIXO) { segura(o);
     let v = LOCAIS.try_with(|l| { let mut l = l.borrow_mut(); l.v.push(o); if l.marca == 0 && l.pilha.is_empty() && l.v.len() > TETO { l.v.drain(..TETO / 2).collect() } else { vec![] } }).unwrap_or_default(); for x in v { solta(x) } } o }
-/// Uma thread do motor que nunca volta para o Java não tem quadro que solte o que ela esquece (ex.: NativeTextBoxInfo). Passando disto, as mais antigas saem; o Android antigo já derrubava o app com 512.
+/// An engine thread that never returns to Java has no frame to release what it forgets (e.g. NativeTextBoxInfo). Past this number the oldest ones go; old Android versions crashed the app at 512.
 const TETO: usize = 16384;
-/// Tudo que é criado enquanto ele existe perde a referência local no fim, como na volta de um método nativo.
+/// Everything created while it exists loses its local reference at the end, as when a native method returns.
 pub struct Quadro { marca: usize, ini: usize }
 impl Quadro { pub fn novo() -> Quadro { LOCAIS.try_with(|l| { let mut l = l.borrow_mut(); let q = Quadro { marca: l.marca, ini: l.v.len() }; l.marca = q.ini; q }).unwrap_or_else(|_| Quadro { marca: 0, ini: usize::MAX }) } }
 impl Drop for Quadro { fn drop(&mut self) { let v = LOCAIS.try_with(|l| { let mut l = l.borrow_mut(); l.marca = self.marca; l.corta(self.ini) }).unwrap_or_default(); for o in v { solta(o) } } }
-/// Roda `f` num quadro próprio; só o resultado passa para o quadro de fora.
+/// Runs `f` in a frame of its own; only the result goes to the outer frame.
 fn em_quadro(f: impl FnOnce() -> V) -> V { let q = Quadro::novo(); let r = f(); if let V::L(o) = r { segura(o); drop(q); local(o); solta(o) } r }
 unsafe extern "C" fn push_frame(_: E, _: c_int) -> c_int { let _ = LOCAIS.try_with(|l| { let mut l = l.borrow_mut(); let (m, n) = (l.marca, l.v.len()); l.pilha.push(m); l.marca = n; }); 0 }
 unsafe extern "C" fn pop_frame(_: E, r: R) -> R { segura(r); let v = LOCAIS.try_with(|l| { let mut l = l.borrow_mut(); let Some(m) = l.pilha.pop() else { return vec![] }; let n = l.marca; l.marca = m; l.corta(n) }).unwrap_or_default(); for o in v { solta(o) } local(r); solta(r); r }
@@ -68,7 +68,7 @@ unsafe extern "C" fn menos(_: E, o: R) { solta(o) }
 unsafe extern "C" fn novo_local(_: E, o: R) -> R { local(o) }
 unsafe extern "C" fn del_local(_: E, o: R) { if o == 0 { return }
     let tinha = LOCAIS.try_with(|l| { let mut l = l.borrow_mut(); let Some(i) = l.v.iter().rposition(|x| *x == o) else { return false }; l.v[i] = 0; while l.v.len() > l.marca && l.v.last() == Some(&0) { l.v.pop(); } true }).unwrap_or(false); if tinha { solta(o) } }
-/// Troca o valor de um campo cuidando das referências.
+/// Changes a field's value, taking care of the references.
 pub fn poe(o: &O, k: &str, v: V) { if let V::L(x) = v { segura(x) } let a = o.f.lock().unwrap().insert(k.into(), v); if let Some(V::L(x)) = a { solta(x) } }
 pub fn obj(o: R) -> Option<&'static O> { if o == 0 { None } else { Some(unsafe { &*(o as *const O) }) } }
 pub fn s(t: &str) -> R { new("java/lang/String", K::Str(std::ffi::CString::new(t.replace('\0', "")).unwrap())) }
@@ -77,11 +77,11 @@ pub fn class(n: &str) -> R {
     let n = n.replace('.', "/"); *C.lock().unwrap().get_or_insert_default().entry(n.clone()).or_insert_with(|| fixo(new(&n, K::Class)))
 }
 pub fn text(o: R) -> Option<String> { if let K::Str(t) = &*obj(o)?.k.lock().unwrap() { Some(t.to_string_lossy().into_owned()) } else { None } }
-/// Cria um objeto com campos.
+/// Creates an object with fields.
 pub fn with(c: &str, f: &[(&str, V)]) -> R { let o = new(c, K::Obj); for (k, v) in f { poe(obj(o).unwrap(), k, *v) } o }
 pub fn cname(o: R) -> String { obj(o).map(|o| o.class.clone()).unwrap_or("null".into()) }
-pub fn show(v: V) -> String { match v { V::L(0) => "null".into(), V::L(o) => match &*obj(o).unwrap().k.lock().unwrap() { K::Str(t) => { let t = t.to_string_lossy(); if t.contains("ROBLOSECURITY") { "\"(sessão omitida)\"".into() } else { format!("{:?}", t.chars().take(160).collect::<String>()) } }, K::Class => format!("class {}", obj(o).unwrap().class),
-    K::Prim(v, z) => format!("prim[{}]", v.len() / z), K::Arr(v) => format!("lista[{}]", v.len()), _ => format!("<{}>", obj(o).unwrap().class) }, V::I(i) => i.to_string(), V::F(f) => f.to_string(), V::D(f) => f.to_string() } }
+pub fn show(v: V) -> String { match v { V::L(0) => "null".into(), V::L(o) => match &*obj(o).unwrap().k.lock().unwrap() { K::Str(t) => { let t = t.to_string_lossy(); if t.contains("ROBLOSECURITY") { "\"(session omitted)\"".into() } else { format!("{:?}", t.chars().take(160).collect::<String>()) } }, K::Class => format!("class {}", obj(o).unwrap().class),
+    K::Prim(v, z) => format!("prim[{}]", v.len() / z), K::Arr(v) => format!("list[{}]", v.len()), _ => format!("<{}>", obj(o).unwrap().class) }, V::I(i) => i.to_string(), V::F(f) => f.to_string(), V::D(f) => f.to_string() } }
 
 unsafe extern "C" fn version(_: E) -> c_int { 0x10006 }
 unsafe extern "C" fn find(_: E, n: S) -> R { class(&txt(n)) }
@@ -109,7 +109,7 @@ fn mkid(c: R, n: S, sg: S, st: bool) -> R {
 }
 unsafe extern "C" fn mid(_: E, c: R, n: S, s: S) -> R { mkid(c, n, s, false) }
 unsafe extern "C" fn smid(_: E, c: R, n: S, s: S) -> R { mkid(c, n, s, true) }
-// va_list do x86-64: {u32 gp, u32 fp, *overflow, *regs}
+// x86-64 va_list: {u32 gp, u32 fp, *overflow, *regs}
 unsafe fn va(m: &M, ap: *mut [u64; 3]) -> Vec<V> {
     let gp = ap as *mut u32; let fp = gp.add(1); let ov = (ap as *mut u64).add(1); let regs = (*ap)[2];
     let gi = || { if *gp < 48 { let v = *((regs + *gp as u64) as *const u64); *gp += 8; v } else { let v = *(*ov as *const u64); *ov += 8; v } };
@@ -136,7 +136,7 @@ unsafe extern "C" fn setf<const T: u8>(_: E, o: R, m: *const M, x: u64) { if let
 unsafe extern "C" fn setff(_: E, o: R, m: *const M, x: f32) { if let Some(o) = obj(o) { o.f.lock().unwrap().insert((*m).name.clone(), V::F(x)); } }
 unsafe extern "C" fn setfd(_: E, o: R, m: *const M, x: f64) { if let Some(o) = obj(o) { o.f.lock().unwrap().insert((*m).name.clone(), V::D(x)); } }
 crate::va3!("va3_call" => "jni_call_v", "va3_new" => "jni_new_v");
-// As versões V/A e os Get<Tipo>Field também precisam devolver float/double em xmm0.
+// The V/A versions and Get<Type>Field also have to return float/double in xmm0.
 std::arch::global_asm!("ret_v:", "sub rsp, 8", "call jni_call_v", "movq xmm0, rax", "add rsp, 8", "ret",
     "ret_a:", "sub rsp, 8", "call jni_call_a", "movq xmm0, rax", "add rsp, 8", "ret", "ret_f:", "sub rsp, 8", "call jni_getf", "movq xmm0, rax", "add rsp, 8", "ret");
 extern "C" { fn va3_call(); fn va3_new(); fn ret_v(); fn ret_a(); fn ret_f(); }
@@ -149,7 +149,7 @@ unsafe extern "C" fn slen(_: E, o: R) -> c_int { text(o).unwrap_or_default().enc
 unsafe extern "C" fn sbytes(_: E, o: R) -> c_int { text(o).unwrap_or_default().len() as c_int }
 unsafe extern "C" fn sget(_: E, o: R, c: *mut u8) -> S { if !c.is_null() { *c = 0 } if let Some(x) = obj(o) { if let K::Str(t) = &*x.k.lock().unwrap() { segura(o); return t.as_ptr() } } std::ptr::null() }
 unsafe extern "C" fn solta_dados(_: E, o: R, p: P) { if !p.is_null() { solta(o) } }
-/// Modo 1 (JNI_COMMIT) devolve os dados mas continua usando o ponteiro.
+/// Mode 1 (JNI_COMMIT) returns the data but keeps using the pointer.
 unsafe extern "C" fn solta_prim(_: E, o: R, p: P, modo: c_int) { if modo != 1 && !p.is_null() { solta(o) } }
 unsafe extern "C" fn s16(_: E, o: R, c: *mut u8) -> *const u16 { if !c.is_null() { *c = 1 } let mut v: Vec<u16> = text(o).unwrap_or_default().encode_utf16().collect(); v.push(0); Box::leak(v.into_boxed_slice()).as_ptr() }
 unsafe extern "C" fn s16free(_: E, _: R, p: *mut u16) { if p.is_null() { return } let mut n = 0; while *p.add(n) != 0 { n += 1 } drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, n + 1))) }
@@ -176,14 +176,14 @@ unsafe extern "C" fn attach(_: P, o: *mut usize, _: P) -> c_int { ATT.with(|a| a
 unsafe extern "C" fn detach(_: P) -> c_int { ATT.with(|a| a.set(false)); let v = LOCAIS.try_with(|l| { let mut l = l.borrow_mut(); let n = l.marca; l.corta(n) }).unwrap_or_default(); for o in v { solta(o) } 0 }
 unsafe extern "C" fn getenv(_: P, o: *mut usize, _: c_int) -> c_int { if ATT.with(|a| a.get()) { *o = env() as usize; 0 } else { *o = 0; -2 } }
 thread_local! { static ATT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-unsafe extern "C" fn missing(i: usize) -> ! { eprintln!("[jni] função JNI nº {i} ainda não implementada"); _exit(71) }
+unsafe extern "C" fn missing(i: usize) -> ! { eprintln!("[jni] JNI function no. {i} not implemented yet"); _exit(71) }
 static mut TAB: [usize; 233] = [0; 233];
 static mut VTAB: [usize; 8] = [0; 8];
 static mut VM: usize = 0;
 pub fn vm() -> P { &raw mut VM as P }
-/// Cada thread tem o seu JNIEnv: o motor troca a tabela de funções dele por uma própria.
+/// Each thread has its own JNIEnv: the engine replaces its function table with one of its own.
 pub fn env() -> P { thread_local! { static E: *mut usize = Box::leak(Box::new(&raw const TAB as usize)); } E.with(|e| *e as P) }
-/// Uma vez só: preencher a tabela de novo com outra thread usando derrubaria essa thread.
+/// Only once: filling the table again while another thread uses it would crash that thread.
 pub unsafe fn init() { static U: std::sync::Once = std::sync::Once::new(); U.call_once(|| unsafe { monta() }) }
 unsafe fn monta() {
     ATT.with(|a| a.set(true));
@@ -202,24 +202,24 @@ unsafe fn monta() {
     VM = &raw const VTAB as usize;
 }
 #[cfg(test)]
-mod t { use super::*; #[test] fn assinatura() { assert_eq!(parse("(ILjava/lang/String;[[FZ)[B"), (b"ILLZ".to_vec(), b'L')); assert_eq!(parse("()V"), (vec![], b'V')); }
-    #[test] fn variadicas() { unsafe { init();
+mod t { use super::*; #[test] fn signature() { assert_eq!(parse("(ILjava/lang/String;[[FZ)[B"), (b"ILLZ".to_vec(), b'L')); assert_eq!(parse("()V"), (vec![], b'V')); }
+    #[test] fn variadic() { unsafe { init();
         let m = mkid(class("t/T"), c"eco".as_ptr(), c"(IFDJIIIIIF)F".as_ptr(), true);
         type F = unsafe extern "C" fn(P, R, R, ...) -> f32; let f: F = std::mem::transmute(TAB[114 + 18]);
-        // o eco soma tudo; cobre registradores e pilha
+        // the echo adds everything up; covers registers and stack
         assert_eq!(f(env(), class("t/T"), m, 1i32, 2.5f64, 4.0f64, 8i64, 1i32, 1i32, 1i32, 1i32, 1i32, 0.25f64), 20.75); } }
-    /// Criar, guardar, devolver e apagar do jeito que o motor faz não pode deixar nada para trás, e o que ainda tem dono não pode sumir.
-    #[test] fn tempo_de_vida() { unsafe { init(); let e = env(); std::thread::spawn(move || { let e = env(); let _ = e;
+    /// Creating, keeping, returning and deleting the way the engine does can't leave anything behind, and what still has an owner can't disappear.
+    #[test] fn lifetime() { unsafe { init(); let e = env(); std::thread::spawn(move || { let e = env(); let _ = e;
         macro_rules! j { ($i:expr, ($($t:ty),*) -> $r:ty) => { std::mem::transmute::<usize, unsafe extern "C" fn(P $(, $t)*) -> $r>(TAB[$i]) } }
         let lista = j!(172, (c_int, R, R) -> R)(e, 4, class("java/lang/String"), 0); let rc = |o: R| obj(o).unwrap().rc.load(SeqCst);
-        let t = j!(167, (S) -> R)(e, c"oi".as_ptr()); assert_eq!(rc(t), 1); j!(174, (R, c_int, R) -> ())(e, lista, 2, t); j!(23, (R) -> ())(e, t); assert_eq!(rc(t), 1); // só a lista segura
-        let u = j!(173, (R, c_int) -> R)(e, lista, 2); assert_eq!((u, rc(t)), (t, 2)); let g = j!(21, (R) -> R)(e, u); j!(23, (R) -> ())(e, u); j!(23, (R) -> ())(e, u); assert_eq!(rc(t), 2); // apagar de novo não conta
+        let t = j!(167, (S) -> R)(e, c"oi".as_ptr()); assert_eq!(rc(t), 1); j!(174, (R, c_int, R) -> ())(e, lista, 2, t); j!(23, (R) -> ())(e, t); assert_eq!(rc(t), 1); // only the list holds it
+        let u = j!(173, (R, c_int) -> R)(e, lista, 2); assert_eq!((u, rc(t)), (t, 2)); let g = j!(21, (R) -> R)(e, u); j!(23, (R) -> ())(e, u); j!(23, (R) -> ())(e, u); assert_eq!(rc(t), 2); // deleting again doesn't count
         j!(174, (R, c_int, R) -> ())(e, lista, 2, 0); assert_eq!(rc(t), 1); let p = j!(169, (R, *mut u8) -> S)(e, g, std::ptr::null_mut()); j!(22, (R) -> ())(e, g); assert_eq!(rc(t), 1); assert_eq!(txt(p), "oi"); j!(170, (R, S) -> ())(e, t, p); assert_eq!(rc(t), 0);
         j!(19, (c_int) -> c_int)(e, 8); let a = s("a"); let b = s("b"); let b2 = j!(20, (R) -> R)(e, b); assert_eq!((rc(a), rc(b), b2), (0, 1, b));
         let q = Quadro::novo(); let c = with("X", &[("f", V::L(b))]); assert_eq!(rc(b), 2); drop(q); assert_eq!(rc(c), 0);
         assert_eq!(rc(class("X")) / FIXO, 1);
-        // carga: 200 mil objetos com filhos em várias rodadas; a memória tem de estabilizar
+        // load: 200 thousand objects with children over several rounds; memory has to settle
         std::thread::spawn(|| { for _ in 0..50_000 { local(s("esquecido")); } LOCAIS.with(|l| assert!(l.borrow().v.len() <= TETO)); let _q = Quadro::novo(); for _ in 0..10 { local(s("x")); } LOCAIS.with(|l| assert!(l.borrow().marca > 0)) }).join().unwrap();
         let ini = VIVOS.load(SeqCst); for r in 0..20 { for _ in 0..10_000 { let _q = Quadro::novo(); let x = s("filho"); let _ = with("Pai", &[("f", V::L(x))]); } std::thread::sleep(std::time::Duration::from_millis(5)); let _ = r; }
-        for _ in 0..4000 { let _q = Quadro::novo(); s("x"); std::thread::sleep(std::time::Duration::from_micros(20)); } let v = VIVOS.load(SeqCst) - ini; assert!(v < 60_000, "sobraram {v}");
+        for _ in 0..4000 { let _q = Quadro::novo(); s("x"); std::thread::sleep(std::time::Duration::from_micros(20)); } let v = VIVOS.load(SeqCst) - ini; assert!(v < 60_000, "{v} left over");
     }).join().unwrap(); let _ = e; } } }

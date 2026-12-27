@@ -1,4 +1,4 @@
-//! libandroid: ALooper, AAsset, AConfiguration e ANativeWindow.
+//! libandroid: ALooper, AAsset, AConfiguration and ANativeWindow.
 use crate::c::*;
 use std::sync::{atomic::{AtomicI32, Ordering::*}, Mutex, OnceLock};
 use std::collections::HashMap;
@@ -26,7 +26,7 @@ pub unsafe extern "C" fn prepare(_: c_int) -> *const Looper {
 }
 unsafe extern "C" fn for_thread() -> *const Looper { CUR.with(|c| c.get()) }
 unsafe extern "C" fn acquire(l: *const Looper) { (*l).refs.fetch_add(1, SeqCst); }
-unsafe extern "C" fn release(l: *const Looper) { (*l).refs.fetch_sub(1, SeqCst); } // nunca liberado: vive com a thread
+unsafe extern "C" fn release(l: *const Looper) { (*l).refs.fetch_sub(1, SeqCst); } // never freed: lives as long as the thread
 pub unsafe extern "C" fn wake(l: *const Looper) { let v = 1u64; write((*l).wake, &v as *const u64 as _, 8); }
 fn to_ep(e: c_int) -> u32 { (if e & 1 != 0 { 1 } else { 0 }) | (if e & 2 != 0 { 4 } else { 0 }) }
 unsafe extern "C" fn add_fd(l: *const Looper, fd: c_int, ident: c_int, ev: c_int, cb: Option<Cb>, data: P) -> c_int {
@@ -35,7 +35,7 @@ unsafe extern "C" fn add_fd(l: *const Looper, fd: c_int, ident: c_int, ev: c_int
     if old.is_some() && epoll_ctl((*l).ep, 3, fd, &e) == 0 { return 1 }
     if epoll_ctl((*l).ep, 1, fd, &e) == 0 { 1 } else { (*l).reqs.lock().unwrap().remove(&fd); -1 }
 }
-/// Acorda o laço principal assim que chega entrada na conexão com a tela, sem esperar o fim da pausa.
+/// Wakes the main loop as soon as input arrives on the display connection, without waiting for the pause to end.
 pub unsafe fn vigiar(fd: c_int) { if fd >= 0 { add_fd(for_thread(), fd, 99, 1, None, std::ptr::null_mut()); } }
 unsafe extern "C" fn remove_fd(l: *const Looper, fd: c_int) -> c_int {
     if (*l).reqs.lock().unwrap().remove(&fd).is_none() { return 0 }
@@ -46,7 +46,7 @@ pub unsafe extern "C" fn poll_once(t: c_int, ofd: *mut c_int, oev: *mut c_int, o
     let out = |fd: c_int, ev: c_int, r: Req| { if !ofd.is_null() { *ofd = fd } if !oev.is_null() { *oev = ev } if !od.is_null() { *od = r.data as P } r.ident };
     if let Some((fd, ev, r)) = l.pend.lock().unwrap().pop() { return out(fd, ev, r) }
     let mut ev = [EpEv { ev: 0, data: 0 }; 16];
-    // o laço de entrada do motor pergunta sem esperar e sem descanso: depois de 50 respostas vazias seguidas, cada pergunta espera até 1 ms (um evento acorda na hora)
+    // the engine's input loop asks without waiting and without rest: after 50 empty answers in a row, each question waits up to 1 ms (an event wakes it at once)
     thread_local!(static VAZIAS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }); let calmo = t == 0 && VAZIAS.get() >= 50;
     let n = epoll_wait(l.ep, ev.as_mut_ptr(), 16, if calmo { 1 } else { t }); VAZIAS.set(if n == 0 && t == 0 { VAZIAS.get().saturating_add(1) } else { 0 });
     if n == 0 { return -3 } if n < 0 { return if *__errno_location() == 4 { -1 } else { -4 } }
@@ -63,10 +63,10 @@ pub unsafe extern "C" fn poll_once(t: c_int, ofd: *mut c_int, oev: *mut c_int, o
     res
 }
 
-// ---------------- AAsset: lê a pasta assets/ extraída do APK
+// ---------------- AAsset: reads the assets/ folder extracted from the APK
 pub static ASSETS: OnceLock<std::path::PathBuf> = OnceLock::new();
 pub struct Asset { path: std::ffi::CString, data: OnceLock<Vec<u8>>, len: usize }
-static MGR: u64 = 0x5452455353; // só o endereço importa
+static MGR: u64 = 0x5452455353; // only the address matters
 pub fn mgr() -> usize { &MGR as *const u64 as usize }
 unsafe extern "C" fn from_java(_: P, _: P) -> usize { mgr() }
 fn safe(n: &str) -> Option<std::path::PathBuf> {
@@ -79,7 +79,7 @@ unsafe extern "C" fn a_open(_: P, n: S, _: c_int) -> *mut Asset {
     match safe(&n).and_then(|p| { let m = std::fs::metadata(&p).ok()?; m.is_file().then_some((p, m.len())) }) {
         Some((p, len)) => { if crate::verbose() { eprintln!("[asset] {n} ({len} bytes)") }
             Box::into_raw(Box::new(Asset { path: std::ffi::CString::new(p.to_string_lossy().as_bytes()).unwrap(), data: OnceLock::new(), len: len as usize })) }
-        None => { if crate::verbose() { eprintln!("[asset] {n} -> ausente") } std::ptr::null_mut() }
+        None => { if crate::verbose() { eprintln!("[asset] {n} -> missing") } std::ptr::null_mut() }
     }
 }
 unsafe extern "C" fn a_len(a: *const Asset) -> i64 { (*a).len as i64 }
@@ -99,11 +99,11 @@ pub fn locale() -> (String, String) {
 }
 unsafe extern "C" fn cfg_lang(_: P, o: *mut u8) { let l = locale().0; std::ptr::copy_nonoverlapping(l.as_ptr(), o, 2) }
 unsafe extern "C" fn cfg_country(_: P, o: *mut u8) { let l = locale().1; std::ptr::copy_nonoverlapping(l.as_ptr(), o, 2) }
-// em dp, como na Configuration do lado Java
+// in dp, as in the Java side's Configuration
 fn dp(v: c_int) -> c_int { (v as f32 / crate::janela::escala()) as c_int }
 unsafe extern "C" fn cfg_w() -> c_int { dp(size().0) } unsafe extern "C" fn cfg_h() -> c_int { dp(size().1) }
 unsafe extern "C" fn cfg_size() -> c_int { 4 } // XLARGE
-unsafe extern "C" fn cfg_nav() -> c_int { 2 } // sem botões físicos de navegação
+unsafe extern "C" fn cfg_nav() -> c_int { 2 } // no physical navigation buttons
 
 // ---------------- ANativeWindow
 #[repr(C)] pub struct Win { pub xid: AtomicI32, pub w: AtomicI32, pub h: AtomicI32 }
@@ -139,7 +139,7 @@ mod t { use super::*;
         assert_eq!(poll_once(-1, &mut a, &mut b, &mut d), 7); assert_eq!((a, b, d as usize), (f[0], 1, 42));
         let mut got = 0; add_fd(l, f[0], 0, 1, Some(cb), &mut got as *mut c_int as P);
         assert_eq!(poll_once(-1, &mut a, &mut b, &mut d), -2); assert_eq!(got, 1);
-        assert_eq!(remove_fd(l, f[0]), 0); // o callback devolveu 0: já foi removido
+        assert_eq!(remove_fd(l, f[0]), 0); // the callback returned 0: already removed
     } }
-    #[test] fn caminho() { ASSETS.set("/x".into()).ok(); assert!(safe("../etc/passwd").is_none()); assert_eq!(safe("content/a").unwrap().to_str(), Some("/x/content/a")); }
+    #[test] fn paths() { ASSETS.set("/x".into()).ok(); assert!(safe("../etc/passwd").is_none()); assert_eq!(safe("content/a").unwrap().to_str(), Some("/x/content/a")); }
 }
