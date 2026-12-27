@@ -25,8 +25,22 @@ pub fn wayland() -> Option<(P, usize)> { wl::tela() }
 fn wid() -> W { WIN.xid.load(SeqCst) as W }
 #[derive(Debug, Clone, PartialEq)]
 /// Em Key, `sym` é o símbolo digitado e `base` o da mesma tecla sem Shift nem AltGr. Solta: o teclado ou o mouse sumiu com algo apertado.
-pub enum Ev { Size(i32, i32), Key { down: bool, sym: u32, base: u32, scan: i32, state: u32, rep: bool, text: String }, Button { down: bool, b: u32, x: i32, y: i32 }, Move(i32, i32), Rel(f32, f32), /* id, x, y, 0 começo 1 movimento 2 fim */ Toque(i32, f32, f32, i32), Focus(bool), Solta, /* texto da área de transferência */ Cola(String), Close }
+pub enum Ev { Size(i32, i32), Key { down: bool, sym: u32, base: u32, scan: i32, state: u32, rep: bool, text: String }, Button { down: bool, b: u32, x: i32, y: i32 }, Move(i32, i32), Rel(f32, f32), /* id, x, y, 0 começo 1 movimento 2 fim */ Toque(i32, f32, f32, i32), Focus(bool), Solta, /* texto da área de transferência */ Cola(String), /* método de entrada: texto pronto, texto ainda em composição e bytes a apagar antes do cursor */ Escreve(String), Compondo(String), Apaga(usize), Close }
 
+/// Método de entrada do X11 (XIM): fcitx, ibus e outros mostram a própria janela de escolha. Só fica ligado com uma caixa de texto aberta; fora dela as teclas são do jogo.
+struct Im { ic: P, filtra: unsafe extern "C" fn(*mut [i64; 24], W) -> c_int, texto: unsafe extern "C" fn(P, *mut [i64; 24], *mut u8, c_int, *mut c_long, *mut c_int) -> c_int, foco: unsafe extern "C" fn(P), sem: unsafe extern "C" fn(P), on: bool }
+static mut IM: Option<Im> = None;
+unsafe fn abrir_ime() -> Option<Im> { // sem um programa desses configurado, o teclado de sempre já junta os acentos
+    if !crate::ajustes::ligado("CAMADA_IME", true) || !std::env::var("XMODIFIERS").is_ok_and(|v| v.strip_prefix("@im=").is_some_and(|n| !matches!(n, "" | "none" | "local"))) { return None } extern "C" { fn setlocale(c: c_int, l: S) -> S; } let x = dlopen(c"libX11.so.6".as_ptr(), 2);
+    macro_rules! g { ($n:literal, $t:ty) => {{ let p = dlsym(x, $n.as_ptr()); if p.is_null() { return None } std::mem::transmute::<P, $t>(p) }} }
+    // só a classe dos caracteres: números e datas do motor não mudam
+    if setlocale(0, c"".as_ptr()).is_null() || g!(c"XSupportsLocale", unsafe extern "C" fn() -> c_int)() == 0 { return None } g!(c"XSetLocaleModifiers", unsafe extern "C" fn(S) -> S)(c"".as_ptr()); let z = std::ptr::null_mut::<c_void>();
+    let im = g!(c"XOpenIM", unsafe extern "C" fn(D, P, P, P) -> P)(dpy(), z, z, z); if im.is_null() { return None } let ic = g!(c"XCreateIC", unsafe extern "C" fn(P, ...) -> P)(im, c"inputStyle".as_ptr(), 0x408 as c_long, c"clientWindow".as_ptr(), wid(), c"focusWindow".as_ptr(), wid(), z); if ic.is_null() { return None }
+    let sem = g!(c"XUnsetICFocus", unsafe extern "C" fn(P)); sem(ic); Some(Im { ic, filtra: g!(c"XFilterEvent", unsafe extern "C" fn(*mut [i64; 24], W) -> c_int), texto: g!(c"Xutf8LookupString", unsafe extern "C" fn(P, *mut [i64; 24], *mut u8, c_int, *mut c_long, *mut c_int) -> c_int), foco: g!(c"XSetICFocus", unsafe extern "C" fn(P)), sem, on: false }) }
+/// Liga o método de entrada para a caixa de texto aberta (ou desliga). Chamada a cada volta do laço.
+#[allow(static_mut_refs)] pub unsafe fn ime(c: Option<&Caixa>) { if wl::ativo() { return wl::ime(c) } if c.is_some() && IM.is_none() { static UMA: std::sync::Once = std::sync::Once::new(); UMA.call_once(|| IM = abrir_ime()) }
+    // senha: nada passa por outro programa
+    let q = c.is_some_and(|c| !c.senha); if let Some(m) = IM.as_mut().filter(|m| m.on != q) { m.on = q; if q { (m.foco)(m.ic) } else { (m.sem)(m.ic) } if let Some(x) = LX.get() { (x.XFlush)(dpy()); } } }
 /// Sem isto, qualquer erro do X11 (ex.: ler pixel de janela fora da tela) encerraria o jogo.
 unsafe extern "C" fn erro_x(_: D, e: *const u8) -> c_int { eprintln!("[janela] erro X11 ignorado: código {} pedido {}", *e.add(32), *e.add(33)); 0 }
 
@@ -46,7 +60,7 @@ pub unsafe fn abrir(w: i32, h: i32) -> Result<(), String> {
     CUR.store((x.XCreatePixmapCursor)(d, pm, pm, &mut c, &mut c2, 0, 0) as usize, SeqCst);
     (x.XMapWindow)(d, win); (x.XFlush)(d);
     DPY.store(d as usize, SeqCst); DEL.store(a as usize, SeqCst); WIN.xid.store(win as i32, SeqCst); WIN.w.store(w, SeqCst); WIN.h.store(h, SeqCst);
-    let _ = LX.set(x); Ok(())
+    let _ = LX.set(x); TOQUE = abrir_toque(); Ok(())
 }
 /// O Roblox desenha o próprio cursor: o do sistema some dentro da janela assim que o motor começa a desenhar.
 pub unsafe fn mostrar_cursor(on: bool) { if wl::ativo() { return wl::mostrar_cursor(on) } let Some(x) = LX.get() else { return }; if on { (x.XUndefineCursor)(dpy(), wid()); } else { (x.XDefineCursor)(dpy(), wid(), CUR.load(SeqCst) as c_long); } (x.XFlush)(dpy()); }
@@ -72,7 +86,21 @@ pub fn classe() -> String { match std::env::var("FLATPAK_ID") { Ok(i) if !i.is_e
 /// Escala da interface: CAMADA_ESCALA, a do Wayland ou a do X11 (Xft.dpi).
 pub fn escala() -> f32 { static F: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new(); let f = *F.get_or_init(|| std::env::var("CAMADA_ESCALA").ok()?.parse::<f32>().ok().filter(|e| (0.5..=4.0).contains(e))); if let Some(f) = f { return f } if wl::ativo() { return wl::escala() }
     static X: std::sync::OnceLock<f32> = std::sync::OnceLock::new(); if dpy().is_null() { return 1.0 } *X.get_or_init(|| unsafe { let x = dlopen(c"libX11.so.6".as_ptr(), 2); if x.is_null() { return 1.0 } let p = dlsym(x, c"XGetDefault".as_ptr()); if p.is_null() { return 1.0 } let f: unsafe extern "C" fn(P, S, S) -> S = std::mem::transmute(p); let r = f(dpy(), c"Xft".as_ptr(), c"dpi".as_ptr()); if r.is_null() { return 1.0 } txt(r).trim().parse::<f32>().map_or(1.0, |d| (d / 96.0).clamp(0.5, 4.0)) }) }
-pub fn tem_toque() -> bool { wl::ativo() && wl::toque() }
+pub fn tem_toque() -> bool { if wl::ativo() { wl::toque() } else { #[allow(static_mut_refs)] unsafe { TOQUE.is_some() } } }
+struct Tq { d: D, prox: unsafe extern "C" fn(D, *mut [i64; 24]) -> c_int, falta: unsafe extern "C" fn(D) -> c_int, xi: Xi }
+/// Tela de toque no X11. Usa uma conexão só dela: os dedos pedem o XInput 2.2, e nessa versão o movimento cru do mouse chegaria em dobro. Só na thread principal.
+static mut TOQUE: Option<Tq> = None;
+unsafe fn abrir_toque() -> Option<Tq> { let (l, x) = (dlopen(c"libXi.so.6".as_ptr(), 2), dlopen(c"libX11.so.6".as_ptr(), 2)); if l.is_null() || x.is_null() { return None }
+    macro_rules! g { ($l:expr, $n:literal, ($($t:ty),*) -> $r:ty) => {{ let p = dlsym($l, $n.as_ptr()); if p.is_null() { return None } std::mem::transmute::<P, unsafe extern "C" fn($($t),*) -> $r>(p) }} }
+    let fecha = g!(x, c"XCloseDisplay", (D) -> c_int); let d = g!(x, c"XOpenDisplay", (S) -> D)(std::ptr::null()); if d.is_null() { return None } let sai = || { fecha(d); None };
+    let (mut op, mut a, mut b) = (0, 0, 0); if g!(x, c"XQueryExtension", (D, S, *mut i32, *mut i32, *mut i32) -> c_int)(d, c"XInputExtension".as_ptr(), &mut op, &mut a, &mut b) == 0 { return sai() }
+    let (mut ma, mut mi) = (2, 2); if g!(l, c"XIQueryVersion", (D, *mut i32, *mut i32) -> c_int)(d, &mut ma, &mut mi) != 0 || (ma, mi) < (2, 2) { return sai() }
+    // algum aparelho com dedos (XITouchClass)? Sem nenhum, nada muda para quem só tem mouse
+    let mut n = 0; let v = g!(l, c"XIQueryDevice", (D, c_int, *mut c_int) -> *const u8)(d, 0, &mut n); if v.is_null() { return sai() } let tem = (0..n as usize).any(|i| { let p = v.add(i * 40); let (k, c) = (*(p.add(28) as *const i32), *(p.add(32) as *const *const *const i32)); (0..k as usize).any(|j| **c.add(j) == 8) }); g!(l, c"XIFreeDeviceInfo", (*const u8) -> ())(v); if !tem { return sai() }
+    #[repr(C)] struct M { dev: i32, n: i32, m: *const u8 } let m = [0u8, 0, 0b1_1100, 0]; if g!(l, c"XISelectEvents", (D, W, *const M, c_int) -> c_int)(d, wid(), &M { dev: 1, n: 4, m: m.as_ptr() }, 1) != 0 { return sai() } g!(x, c"XFlush", (D) -> c_int)(d); println!("[janela] tela de toque no X11");
+    Some(Tq { d, prox: g!(x, c"XNextEvent", (D, *mut [i64; 24]) -> c_int), falta: g!(x, c"XPending", (D) -> c_int), xi: Xi { op, pega: g!(x, c"XGetEventData", (D, *mut i64) -> c_int), solta: g!(x, c"XFreeEventData", (D, *mut i64) -> ()) } }) }
+#[allow(static_mut_refs)] unsafe fn dedos(v: &mut Vec<Ev>) { let Some(t) = &TOQUE else { return }; while (t.falta)(t.d) > 0 { let mut e = [0i64; 24]; (t.prox)(t.d, &mut e); let i = |o: usize| *(e.as_ptr() as *const i32).byte_add(o); if i(0) != 35 || i(32) != t.xi.op || (t.xi.pega)(t.d, e.as_mut_ptr()) == 0 { continue }
+        let est = *(e.as_ptr() as *const i32).byte_add(36) - 18; let r = e[6] as *const u8; if (0..3).contains(&est) { v.push(Ev::Toque(*(r.add(56) as *const i32), *(r.add(104) as *const f64) as f32, *(r.add(112) as *const f64) as f32, est)) } (t.xi.solta)(t.d, e.as_mut_ptr()); } }
 /// Alterna a tela cheia (F11). É em tela cheia que o G-Sync/FreeSync costuma entrar em ação.
 pub unsafe fn tela_cheia() { if wl::ativo() { return wl::tela_cheia() } static UMA: std::sync::Once = std::sync::Once::new(); UMA.call_once(|| ao_monitor()); let x = dlopen(c"libX11.so.6".as_ptr(), 2); if x.is_null() { return } macro_rules! g { ($n:literal, ($($t:ty),*) -> $r:ty) => {{ let p = dlsym(x, $n.as_ptr()); if p.is_null() { return } std::mem::transmute::<P, unsafe extern "C" fn($($t),*) -> $r>(p) }} }
     let at = |n: &std::ffi::CStr| -> Option<c_long> { let p = dlsym(x, c"XInternAtom".as_ptr()); if p.is_null() { return None } let f: unsafe extern "C" fn(D, S, c_int) -> c_long = std::mem::transmute(p); Some(f(dpy(), n.as_ptr(), 0)) }; let (Some(st), Some(fs)) = (at(c"_NET_WM_STATE"), at(c"_NET_WM_STATE_FULLSCREEN")) else { return };
@@ -138,16 +166,18 @@ pub fn de_colar(t: &str) -> String { t.trim_end_matches(['\n', '\r']).replace("\
 pub unsafe fn colar() { if wl::ativo() { return wl::colar() } let Some(x) = LX.get() else { return }; let d = dpy(); let a = |n: &std::ffi::CStr| (x.XInternAtom)(d, n.as_ptr(), 0); (x.XConvertSelection)(d, a(c"CLIPBOARD"), a(c"UTF8_STRING"), a(c"CAMADA_COLAR"), wid(), 0); (x.XFlush)(d); }
 pub unsafe fn eventos() -> Vec<Ev> {
     if wl::ativo() { return wl::eventos() }
-    let mut v = vec![]; let Some(x) = LX.get() else { return v };
+    let mut v = vec![]; let Some(x) = LX.get() else { return v }; dedos(&mut v);
     static mut HELD: [bool; 256] = [false; 256];
     while (x.XPending)(dpy()) > 0 {
-        let mut e = [0i64; 24]; (x.XNextEvent)(dpy(), &mut e); let i = |o: usize| *(e.as_ptr() as *const i32).byte_add(o);
+        let mut e = [0i64; 24]; (x.XNextEvent)(dpy(), &mut e); #[allow(static_mut_refs)] let im = IM.as_ref().filter(|m| m.on); if im.is_some_and(|m| (m.filtra)(&mut e, 0) != 0) { continue } let i = |o: usize| *(e.as_ptr() as *const i32).byte_add(o);
         match i(0) {
             t @ (2 | 3) => { let (scan, state) = (i(84), i(80) as u32); let mut b = [0u8; 32]; let mut sym = 0; let mut e2 = e;
                 let n = (x.XLookupString)(&mut e2, b.as_mut_ptr(), 32, &mut sym, std::ptr::null_mut()).clamp(0, 32) as usize;
                 let base = match (x.XkbKeycodeToKeysym)(dpy(), scan as u8, (state >> 13 & 3) as c_int, 0) { 0 => sym, k => k } as u32;
                 // XLookupString devolve Latin-1 e não junta acentos: serve só quando falta o libxkbcommon
-                let text: String = if t == 2 && state & 4 == 0 { if let Some(t) = wl::escrever(sym as u32) { t } else { b[..n].iter().map(|c| *c as char).filter(|c| !c.is_control()).collect() } } else { String::new() };
+                let text: String = if t == 2 && state & 4 == 0 { if let Some(m) = im { let mut b = [0u8; 1024]; let (mut k, mut st) = (0, 0); let n = (m.texto)(m.ic, &mut e2, b.as_mut_ptr(), 1024, &mut k, &mut st); let t: String = String::from_utf8_lossy(if matches!(st, 2 | 4) { &b[..n.clamp(0, 1024) as usize] } else { &[] }).chars().filter(|c| !c.is_control()).collect();
+                    // tecla 0: não é uma tecla, é o texto que o método de entrada terminou
+                    if i(84) == 0 { if !t.is_empty() { v.push(Ev::Escreve(t)) } continue } t } else if let Some(t) = wl::escrever(sym as u32) { t } else { b[..n].iter().map(|c| *c as char).filter(|c| !c.is_control()).collect() } } else { String::new() };
                 let k = (scan & 255) as usize; let rep = t == 2 && HELD[k]; HELD[k] = t == 2;
                 v.push(Ev::Key { down: t == 2, sym: sym as u32, base, scan: scan - 8, state, rep, text }) }
             t @ (4 | 5) => v.push(Ev::Button { down: t == 4, b: i(84) as u32, x: i(64), y: i(68) }),
@@ -167,6 +197,9 @@ pub unsafe fn eventos() -> Vec<Ev> {
 }
 #[cfg(test)] mod t { use super::*;
     #[test] fn texto_colado() { assert_eq!(de_colar("olá\r\nmundo\tç\u{7}\n"), "olá mundo ç"); assert_eq!(de_colar(&"é".repeat(9000)).chars().count(), 4000); }
+    /// Com um método de entrada de verdade aberto na mesma tela e alguém digitando (CAMADA_TESTE_IME=texto esperado): o texto composto chega pronto, e a composição aparece antes dele.
+    #[test] fn metodo_de_entrada() { let Ok(quer) = std::env::var("CAMADA_TESTE_IME") else { return }; unsafe { abrir(640, 480).unwrap(); if wl::ativo() { wl::quadro_de_teste() } let c = Caixa { x: 20, y: 20, w: 300, h: 40, fonte: 20.0, ..Default::default() }; let t = std::time::Instant::now(); let (mut feito, mut comp) = (String::new(), vec![]); while t.elapsed().as_secs() < 15 && feito != quer { ime(Some(&c)); for e in eventos() { println!("{e:?}"); match e { Ev::Escreve(t) => feito += &t, Ev::Compondo(t) => comp.push(t), _ => {} } } std::thread::sleep(std::time::Duration::from_millis(10)) }
+        ime(None); assert_eq!(feito, quer); assert!(!wl::ativo() || comp.iter().any(|t| !t.is_empty())); } }
     /// Numa tela virtual (CAMADA_TESTE_TELA=1): com o ponteiro preso, o movimento cru do mouse chega como deslocamento.
     #[test] fn mouse_bruto() { if std::env::var_os("CAMADA_TESTE_TELA").is_none() { return } unsafe { std::env::set_var("CAMADA_JANELA", "x11"); abrir(640, 480).unwrap();
         let lx = dlopen(c"libX11.so.6".as_ptr(), 2); let pega: unsafe extern "C" fn(D, W, *mut [S; 2]) -> c_int = std::mem::transmute(dlsym(lx, c"XGetClassHint".as_ptr())); let mut c = [std::ptr::null(); 2]; assert!(pega(dpy(), wid(), &mut c) != 0); assert_eq!((txt(c[0]), txt(c[1])), (classe(), classe()));

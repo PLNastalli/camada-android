@@ -104,7 +104,9 @@ unsafe fn conectar(f: Fmt, mic: bool) -> Option<Pulse> {
     let g = |n: &std::ffi::CStr| { let p = dlsym(l, n.as_ptr()); (!p.is_null()).then_some(p) };
     let new: unsafe extern "C" fn(S, S, c_int, S, S, *const [U; 3], P, *const [U; 5], *mut c_int) -> P = std::mem::transmute(g(c"pa_simple_new")?);
     let alvo = f.rate as usize * f.bytes * 60 / 1000; let mut e = 0;
-    let h = new(std::ptr::null(), c"Roblox (camada-android)".as_ptr(), 1 + mic as c_int, std::ptr::null(), if mic { c"microfone" } else { c"jogo" }.as_ptr(), &[f.pa as U, f.rate, f.ch as U], std::ptr::null_mut(), &[!0, if mic { !0 } else { alvo as U }, !0, !0, if mic { alvo as U / 3 } else { !0 }], &mut e);
+    let mut abre = |onde: S| new(std::ptr::null(), c"Roblox (camada-android)".as_ptr(), 1 + mic as c_int, onde, if mic { c"microfone" } else { c"jogo" }.as_ptr(), &[f.pa as U, f.rate, f.ch as U], std::ptr::null_mut(), &[!0, if mic { !0 } else { alvo as U }, !0, !0, if mic { alvo as U / 3 } else { !0 }], &mut e);
+    // o aparelho escolhido pode estar desligado: aí vale o padrão do sistema, em vez de ficar sem som
+    let quer = crate::som::escolhido(mic); let mut h = quer.as_ref().map_or(std::ptr::null_mut(), |q| abre(q.as_ptr())); if h.is_null() { if quer.is_some() { diz(if mic { "o microfone escolhido não está ligado: usando o do sistema" } else { "a saída escolhida não está ligada: usando a do sistema" }) } h = abre(std::ptr::null()) }
     if h.is_null() { return None }
     Some(Pulse { h, write: std::mem::transmute(g(if mic { c"pa_simple_read" } else { c"pa_simple_write" })?), free: std::mem::transmute(g(c"pa_simple_free")?) })
 }
@@ -144,8 +146,9 @@ fn gravar(a: &Alvo) {
     }
     fecha(&mut ent, &mut tentou);
 }
-/// --testar-microfone: grava 1 s e mostra só o volume; nada é guardado.
-pub unsafe fn testar_microfone() { let f = Fmt { pa: 3, rate: 48000, ch: 1, bytes: 2 }; let Some(p) = conectar(f, true) else { println!("[microfone] indisponível"); return }; let mut b = vec![0i16; 48000]; let mut e = 0; let r = (p.write)(p.h, b.as_mut_ptr() as _, 96000, &mut e); (p.free)(p.h); println!("[microfone] lido: {}, maior amostra {}", r == 0, b.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0)) }
+/// --testar-microfone: ouve 1 s e mostra só o volume; nada é guardado.
+pub unsafe fn testar_microfone() { let f = Fmt { pa: 3, rate: 48000, ch: 1, bytes: 2 }; let Some(p) = conectar(f, true) else { println!("Nenhum microfone encontrado."); return }; let mut b = vec![0i16; 48000]; let mut e = 0; let r = (p.write)(p.h, b.as_mut_ptr() as _, 96000, &mut e); (p.free)(p.h); println!("{}", volume(r == 0, b.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0))) }
+fn volume(lido: bool, maior: u16) -> String { if !lido { "O microfone não respondeu.".into() } else if maior < 100 { "O microfone abriu, mas só chegou silêncio. Veja se ele está mudo no sistema.".into() } else { format!("O microfone funciona: volume de até {}%.", (maior as u32 * 100 / 32768).max(1)) } }
 unsafe extern "C" fn criar(o: *mut *mut Itf) -> U { *o = novo(0, Fmt::default(), 0); diz("motor OpenSL ES criado"); 0 }
 pub fn get(n: &str) -> Option<usize> { if n == "slCreateEngine" { return Some(criar as *const () as usize) } N.iter().position(|x| *x == n).map(iid) }
 

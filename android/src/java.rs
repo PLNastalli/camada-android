@@ -7,7 +7,7 @@ pub fn versao() -> &'static str { VERSAO.get().map_or("2.750.2046", |v| v) }
 pub struct Dirs { pub data: String, pub files: String, pub cache: String, pub ext: String, pub assets: String }
 pub static DIRS: OnceLock<Dirs> = OnceLock::new();
 /// Pedidos do motor para a thread principal.
-#[derive(Debug)] pub enum Pedido { Iniciar, Encerrar, Teclado(i64, String, bool, crate::janela::Caixa), SemTeclado, CaixaMudou, Web(String, String), WebMuda(Option<String>, Option<String>, Option<bool>), WebJs(String), WebFim, WebSaiu(u32), WebLink(u32, String), Sessao, Reiniciar, Fechar, Link(String), Chamar, Permissao(&'static str, Vec<String>) }
+#[derive(Debug)] pub enum Pedido { Iniciar, Encerrar, Teclado(i64, String, bool, crate::janela::Caixa), SemTeclado, CaixaMudou, Web(String, String), WebMuda(Option<String>, Option<String>, Option<bool>), WebJs(String), WebFim, WebSaiu(u32), WebLink(u32, String), Sessao, Reiniciar, Fechar, Link(String), Chamar, Permissao(&'static str, Vec<String>), Vibra(&'static str) }
 pub static FILA: Mutex<Option<mpsc::Sender<Pedido>>> = Mutex::new(None);
 pub fn pede(p: Pedido) { if let Some(f) = &*FILA.lock().unwrap() { let _ = f.send(p); } }
 static UNK: Mutex<Option<std::collections::BTreeSet<String>>> = Mutex::new(None);
@@ -78,6 +78,7 @@ fn call2(o: usize, m: &M, a: &[V]) -> Option<V> {
     let ok = Some(V::I(0)); let nil = Some(V::L(0));
     let arg = |i: usize| a.get(i).copied().unwrap_or(V::L(0)); let t = |i: usize| text(arg(i).l()).unwrap_or_default();
     let d = DIRS.get();
+    if let Some(p) = cname(o).strip_prefix("camada/Vibra").and_then(|p| crate::vibra::PEDIDOS.into_iter().find(|x| *x == p)).filter(|_| m.name == "run") { if p == "SupportsHaptics" || p == "GetMotors" { pede(Pedido::Vibra(p)) } else { crate::vibra::mensagem(p, &t(0)) } return if m.ret == b'V' { ok } else { Some(st("")) } }
     if cname(o).starts_with("camada/") && m.name == "run" { return crate::web::mensagem(&cname(o), arg(0).l()).map(|t| if m.ret == b'V' { V::I(0) } else { st(&t) }) }
     if m.name == "onSetCookie" { crate::web::cookies(arg(0).l(), arg(1).l()); return ok }
     // objetos genéricos: getters de AutoValue leem o campo de mesmo nome
@@ -166,7 +167,8 @@ fn gl_java(n: &str, a: &[V], t: &dyn Fn(usize) -> String) -> Option<V> {
         "openNativeOverlay" => { pede(Pedido::Web(t(1), t(0))); ok }
         "exitGameWithError" => { eprintln!("[motor] saiu do jogo com erro {}", a.first()?.i()); ok }
         "onAppBridgeNotification" | "onDataModelNotificationCallback" => { eprintln!("[motor] {n}: {} {}", t(0), t(1).chars().take(200).collect::<String>()); ok }
-        "getWebViewUserAgent" | "getMobileAdvertisingId" | "gameDidLeave" | "gameLoadedCallback" | "listenToMotionEvents" | "onLuaTextBoxChangedCallback" | "screenOrientationChanged" | "onExtendedAnalyticsRecvCallback" | "onAppShellReloadNeeded" => ok,
+        "gameLoadedCallback" => { crate::vibra::REPETIR.store(true, std::sync::atomic::Ordering::SeqCst); ok } "gameDidLeave" => { crate::vibra::parar(); ok }
+        "getWebViewUserAgent" | "getMobileAdvertisingId" | "listenToMotionEvents" | "onLuaTextBoxChangedCallback" | "screenOrientationChanged" | "onExtendedAnalyticsRecvCallback" | "onAppShellReloadNeeded" => ok,
         n if n.starts_with("promptNativePurchase") => { eprintln!("[motor] compra pedida e recusada: não há loja nesta camada"); ok }
         _ => None,
     }

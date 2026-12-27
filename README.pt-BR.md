@@ -32,8 +32,11 @@ Os pacotes de cada distribuição estão no [README em inglês](README.md#instal
 - **Atualização:** ao abrir, o launcher baixa a versão publicada mais nova, confere e troca sozinho, nunca com o Roblox aberto. Nos ajustes dá para só ser avisado ou não procurar. Depois de `bash instalar.sh --voltar`, a versão que você largou não volta sozinha. Para atualizar o Flatpak, baixe o `camada-android.flatpak` novo e abra: ele instala por cima. O Flatpak e as cópias que não vieram do `instalar.sh` só avisam, e abrir o jogo sem o launcher não atualiza.
 - **Teclas no jogo:** F8 mostra FPS, CPU, GPU, memória e ping; F12 captura a tela; Shift+F12 grava (precisa do `ffmpeg`); Ctrl+V cola numa caixa de texto; F11 ou Alt+Enter alternam a tela cheia.
 - **Novo, falta testar no uso real:** voltar ao jogo quando a internet cai, menos FPS em segundo plano, sessão cifrada no chaveiro (desligada por padrão), importação e Steam.
-- **Testado só de forma simulada:** microfone, controle, mouse bruto, links `roblox://` e presença no Discord.
-- **Nunca testado de verdade:** tela de toque, G-Sync/FreeSync, placas AMD e Intel.
+- **Som e voz:** a saída do som e o microfone são escolhidos nos ajustes do launcher, que também testa o microfone.
+- **Digitar em outros idiomas:** japonês, chinês e outros pelo método de entrada do sistema (fcitx, ibus). No Wayland, o teclado na tela do seu ambiente também é chamado.
+- **Testado só de forma simulada:** microfone, controle e vibração, método de entrada, mouse bruto, links `roblox://` e presença no Discord.
+- **Experimental, desligado por padrão:** inclinar o notebook ou o controle de PlayStation para jogar.
+- **Nunca testado de verdade:** tela de toque e gestos, G-Sync/FreeSync, placas AMD e Intel.
 - **Não tem:** ARM64, HDR, câmera, vídeo e compras.
 - **Taxa de quadros máxima (FPS)** em Desempenho no launcher. A meta experimental é 240 por padrão. Selecione Jogo ou use `CAMADA_FPS=0` para desativar. Reinicie o jogo e confira com F8. O cliente ainda pode ficar em 60 FPS. Após o primeiro quadro e nas atualizações de configurações, a camada baixa o documento GoogleAndroidApp do Roblox via curl, descompacta com libzstd.so.1 e solicita a meta via `DFIntTaskSchedulerTargetFps`, seguindo a abordagem do [Cordial](https://github.com/luohoa97/cordial).
 

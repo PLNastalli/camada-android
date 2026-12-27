@@ -33,6 +33,9 @@ fn novidade(t: &str) -> Option<Novidade> { let t = t.lines().last()?.trim(); if 
 pub fn reabrir() -> Result<(), String> { let v = |k: &str| std::env::var_os(k).map(PathBuf::from); let eu = std::env::current_exe().map_err(|e| e.to_string())?;
     let p = v("APPIMAGE").filter(|_| v("APPDIR").is_some_and(|d| eu.starts_with(d))).unwrap_or(eu.with_file_name("camada-launcher")); Command::new(p).env_remove("XDG_ACTIVATION_TOKEN").stdin(Stdio::null()).spawn().map(|_| ()).map_err(|e| format!("Não consegui abrir o launcher novo: {e}")) }
 
+/// Resposta do --sons: (é microfone, nome interno, descrição).
+pub fn sons(t: &str) -> Vec<(bool, String, String)> { t.lines().filter_map(|l| { let mut p = l.splitn(3, '\t'); let (a, b, c) = (p.next()?, p.next()?, p.next()?); (!b.is_empty() && matches!(a, "saida" | "microfone")).then(|| (a == "microfone", b.into(), if c.is_empty() { b.into() } else { c.into() })) }).collect() }
+
 // ---- ajustes.conf
 #[derive(Clone, Default)]
 pub struct Ajustes(pub BTreeMap<String, String>);
@@ -176,6 +179,7 @@ mod t {
         assert_eq!(link("https://www.roblox.com/share?code=a1b2&type=Server").unwrap(), "roblox://navigation/share_links?code=a1b2&type=Server"); assert!(link("https://www.roblox.com/share?type=Server").is_none());
         assert_eq!(link("6884319169").unwrap(), "roblox://experiences/start?placeId=6884319169"); assert!(link("brookhaven").is_none()); assert!(link("https://evil.com/games/1").is_none()); assert!(link("https://www.roblox.com/games/1;x").is_none());
     }
+    #[test] fn aparelhos_de_som() { assert_eq!(sons("saida\tfone\tFone azul\nmicrofone\tusb\t\nlixo\nsaida\t\tx\noutro\ta\tb"), [(false, "fone".to_string(), "Fone azul".to_string()), (true, "usb".into(), "usb".into())]); }
     #[test] fn novidades() { for (t, n) in [("", None), ("v0.4.0", Some(Novidade::Saiu("v0.4.0".into()))), ("trocado v0.4.0", Some(Novidade::Pronta("v0.4.0".into()))), ("espera v0.4.0\n", Some(Novidade::Espera("v0.4.0".into())))] { assert_eq!(novidade(t), n, "{t}") } }
     #[test] fn versao_do_roblox() { let d = std::env::temp_dir().join(format!("camada-v{}", std::process::id())); for v in ["2.749.1427", "2.750.2046"] { std::fs::create_dir_all(d.join(v)).unwrap(); std::fs::write(d.join(v).join("libroblox.so"), "").unwrap() }
         assert_eq!(roblox_em(&d).as_deref(), Some("2.750.2046")); std::fs::write(d.join("atual"), "2.749.1427").unwrap(); assert_eq!(roblox_em(&d).as_deref(), Some("2.749.1427")); std::fs::write(d.join("atual"), "2.1").unwrap(); assert_eq!(roblox_em(&d).as_deref(), Some("2.750.2046")); std::fs::remove_dir_all(d).unwrap(); }

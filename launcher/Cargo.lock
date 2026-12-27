@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "camada-launcher"
-version = "0.3.14"
+version = "0.3.15"
 dependencies = [
  "gpui",
  "gpui_platform",

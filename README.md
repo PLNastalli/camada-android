@@ -52,7 +52,10 @@ You also need your graphics driver's Vulkan package. `camada-android --conferir`
 |---|---|
 | Login (including captcha), joining games, sound, keyboard, mouse | Works in real use |
 | Vulkan, native Wayland, sandbox, web windows on Wayland | Works on the login screens; not yet tried in long game sessions |
-| Gamepads | Recognised, and events reach the engine (virtual Xbox pad); no physical pad tried |
+| Gamepads | Recognised, plugged in and out while playing, and events reach the engine (virtual Xbox pad); no physical pad tried |
+| Controller vibration | New: follows Roblox's own haptics messages, on the last pad used. Not yet tried on a physical pad |
+| Input methods (Japanese, Chinese...) and on-screen keyboard | Chinese typed through fcitx5 on Wayland and X11, in a test window. Not yet tried inside Roblox. The desktop's on-screen keyboard is only asked for on Wayland |
+| Tilt to play (off by default, experimental) | Reads the motion sensor of a convertible laptop or a PlayStation pad only when turned on. The order of the gyroscope values is still to be confirmed in a real game |
 | Raw mouse input | Tested on X11 in a virtual display; not yet tried in a game |
 | `roblox://` links | Accepted by the engine; joining a game from a link not yet tried |
 | Joining from a page inside the game (Servers tab, private servers) | Tested with a stand-in of the website; not yet tried with a real account |
@@ -64,9 +67,9 @@ You also need your graphics driver's Vulkan package. `camada-android --conferir`
 | Encrypted session (off by default) | Tested against a simulated keyring only |
 | Importing from Sober/Cordial, Steam shortcut | Tested with sample files only |
 | Several accounts at once, plugins, GameMode | Tested with two instances side by side |
-| Touchscreen (native Wayland only) | Implemented, never tried on a real screen |
+| Touchscreen: several fingers, tap, long press, pan, pinch and rotate | Implemented on Wayland and X11, never tried on a real screen |
 | G-Sync/FreeSync | Left to the desktop: full screen and "game" hint are there, but no VRR monitor was tested |
-| Microphone | Works against a test sound server; voice chat in a real game not confirmed yet |
+| Microphone, choice of microphone and sound output | Works against a test sound server; voice chat in a real game not confirmed yet |
 | Discord Rich Presence | Tested only against a simulated Discord |
 | Hardware | One PC: Ubuntu-based, KDE, NVIDIA RTX 5070 Ti. AMD and Intel are untested |
 

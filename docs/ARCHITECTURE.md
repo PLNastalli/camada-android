@@ -25,9 +25,11 @@
 | `jni.rs`, `java.rs` | JavaVM/JNIEnv with reference counting, and the Java classes the engine uses |
 | `app.rs` | startup order, main loop, input forwarding |
 | `janela.rs`, `wayland.rs` | X11 and Wayland windows, keyboard, mouse, text box |
-| `controle.rs` | gamepads through evdev |
+| `controle.rs`, `vibra.rs` | gamepads through evdev, and their rumble motors driven by the engine's `HapticProtocol` messages |
+| `gestos.rs` | tap, long press, pan, pinch and rotate, which on Android the app recognises and hands to the engine |
+| `sensores.rs` | accelerometer and gyroscope of the computer (IIO) or of a PlayStation pad, only with the setting on |
 | `egl.rs`, `vulkan.rs` | connect the engine's graphics to the real window |
-| `sles.rs` | sound output and microphone on PulseAudio/PipeWire |
+| `sles.rs`, `som.rs` | sound output and microphone on PulseAudio/PipeWire, and the list of devices |
 | `web.rs` | session, permissions, and web windows (WebKitGTK in a separate process) |
 | `plugins.rs` | plugin permissions, sandbox and notices |
 | `ajustes.rs` | `ajustes.conf`, written by the launcher and turned into environment variables; graphics profiles |
@@ -47,6 +49,7 @@
 - **Resizing:** with Vulkan the engine rebuilds only its images, so it just gets the new size. The surface is taken away and handed over again, which makes the engine rebuild everything, only with OpenGL ES or if the engine doesn't follow within 1.5 s.
 - **Shader cache:** the driver's cache is kept in `dados/cache-gpu`, so it survives the sandbox and updates.
 - **Input:** the main loop wakes up as soon as the display server sends something.
+- **Input methods** are only on while a text box is open, and never for passwords on X11: `zwp_text_input_v3` on Wayland, XIM on X11 when `XMODIFIERS` names one. Text being composed is drawn in the box, and the engine gets the finished text. `CAMADA_IME=0` turns it off.
 - **Links** from the website carry a login ticket. It is discarded, and the session already open here is used.
 - **Joining from a web window:** a game's Servers tab is a Roblox web page. Its Join button asks the app to start the game, with `robloxmobile://`, `/games/start` or a message through the page's bridge. `web.rs` catches the three before WebKit tries to open them as a page, and `links.rs` rebuilds the link with known fields only. It has to come from a Roblox page, a code with odd characters refuses the whole link instead of joining another server, and every other address that isn't a website is ignored. The window closes, the engine is told, and then it gets the link.
 - **Web cache:** scripts and pictures of the web windows are kept in `dados/cache-web`, because the Servers page needs more than 100 files. It is erased when the account signs out or changes. Cookies go through standard input and stay in memory. The rest of what a page stores is erased when its window closes. `dados/web.log` has the time of each step, without parameters, cookies or codes.
@@ -67,4 +70,5 @@ What it doesn't do: it can't stop a modified copy of this code, an administrator
 `./compilar.sh testar` runs the unit tests. Extra ones:
 
 - `CAMADA_TESTE_TELA=1` tests raw mouse input and rebuilding the Vulkan device. It needs an X11 display, such as Xvfb, and a Vulkan driver, such as Mesa's lavapipe.
+- `CAMADA_TESTE_IME=text` opens a window with a text box and waits for an input method to produce that text. It was used with fcitx5 and Pinyin, under Sway (headless, with `wtype`) and under Xvfb (with `xdotool`).
 - `CAMADA_TESTE_APK=file` checks the signature code against a real Roblox APK.

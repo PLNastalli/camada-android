@@ -63,6 +63,18 @@ unsafe fn controle(c: crate::controle::C) { use crate::controle::C::*; match c {
     Saiu(id) => { println!("[controle] desconectado"); n!(&format!("{IN}.nativeGamepadDisconnectEvent"), class(IN); id => c_int; ()); }
     Botao(id, k, d) => { n!(&format!("{IN}.nativeGamepadButtonEvent"), class(IN); id => c_int, k => c_int, d as c_int => c_int; ()); }
     Eixo(id, x, a, b, c) => { n!(&format!("{IN}.nativeGamepadAxisEvent"), class(IN); id => c_int, x => c_int, a => f32, b => f32, c => f32; ()); } } }
+unsafe fn gesto(g: crate::gestos::G) { use crate::gestos::G::*; let seis = |m: &str, e: i32, v: [f32; 6]| { n!(&format!("{IN}.{m}"), class(IN); e => c_int, v[0] => f32, v[1] => f32, v[2] => f32, v[3] => f32, v[4] => f32, v[5] => f32; ()); }; match g {
+    Curto(x, y) => { n!(&format!("{IN}.nativePassTapGesture"), class(IN); x => f32, y => f32; ()); } Longo(e, x, y) => { n!(&format!("{IN}.nativePassLongPressGesture"), class(IN); e => c_int, x => f32, y => f32; ()); }
+    Arrasto(e, p, v) => { let p = new("[F", K::Prim(p.iter().flat_map(|x| x.to_le_bytes()).collect(), 4)); n!(&format!("{IN}.nativePassPanGestureMultitouch"), class(IN); e => c_int, p => R, v[0] => f32, v[1] => f32, v[2] => f32, v[3] => f32; ()); }
+    Pinca(e, v) => seis("nativePassPinchGesture", e, v), Giro(e, v) => seis("nativePassRotateGesture", e, v) } }
+/// O motor primeiro ouve que há sensor, e só então recebe as leituras.
+unsafe fn movimento(m: crate::sensores::Movimento, f: &mut crate::sensores::Fusao) { let g = m.giro.is_some(); if f.avisado != Some(g) { f.avisado = Some(g); n!(&format!("{IN}.nativeSetAccelerometerEnabled"), class(IN); 1 => u8; ()); n!(&format!("{IN}.nativeSetGyroscopeEnabled"), class(IN); g as u8 => u8; ()); }
+    for (n, v) in [("nativePassAccelerometerChange", m.acel), ("nativePassGravityChange", m.gravidade)] { n!(&format!("{IN}.{n}"), class(IN); v[0] => f32, v[1] => f32, v[2] => f32; ()); }
+    if let Some((d, q)) = m.giro { n!(&format!("{IN}.nativePassGyroscopeChange"), class(IN); d[0] => f32, d[1] => f32, d[2] => f32, q[0] => f32, q[1] => f32, q[2] => f32, q[3] => f32; ()); } }
+/// Conta ao motor quando passa a haver, ou deixa de haver, um controle com motores, e leva a eles a força do momento. Fora de foco nada vibra.
+unsafe fn vibrar(c: &mut crate::controle::Controles, antes: &mut bool, foco: bool) { let ha = c.vibram(); let repete = crate::vibra::REPETIR.swap(false, std::sync::atomic::Ordering::SeqCst);
+    if ha != *antes || (ha && repete) { if ha != *antes { println!("[controle] vibração: {}", if ha { "ligada" } else { "nenhum controle com motores" }) } *antes = ha; n!(&format!("{GL}.nativeUpdateMobileHapticsState"), class(GL); ha as u8 => u8, s(crate::vibra::MOTORES) => R; ()); }
+    if ha { c.vibrar(if foco { crate::vibra::agora() } else { (0.0, 0.0) }) } }
 pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
     let act = activity(); let d = DIRS.get().unwrap(); let am = assets();
     let (tx, rx) = mpsc::channel(); *FILA.lock().unwrap() = Some(tx);
@@ -79,7 +91,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
     set("nativeSetCacheDirectory", &[&d.cache]); set("nativeSetFilesDirectory", &[&d.files]);
     n!(&format!("{NS}.nativeInitFastLog"), class(NS); ; ()); set("nativeSetRobloxVersion", &[versao()]);
     set("nativeSetExternalDirectory", &[&d.ext]); set("nativeSetBaseDataDirectories", &[&d.data, &d.ext]); set("nativeSetPreferencesFile", &["prefs"]);
-    web::restaurar(); web::iniciar();
+    web::restaurar(); web::iniciar(); if crate::vibra::quer() { for m in crate::vibra::PEDIDOS { bus::pedidos("HapticProtocol", m, new(&format!("camada/Vibra{m}"), K::Obj)) } }
     // MainGameActivity.onCreate
     let mg = "com/roblox/client/startup/MainGameActivity";
     n!(&format!("{mg}.nativeSetAssetPath"), class(mg); s(&d.assets) => R; ());
@@ -105,11 +117,11 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
     println!("[6] superfície entregue ao motor ({w}x{hh})");
     if crate::ajustes::ligado("CAMADA_TELA_CHEIA", false) { janela::tela_cheia() } let (mut alt, mut shift) = (false, false); let mut ensaio = std::env::args().any(|a| a == "--testar-captura") as u8; crate::plugins::avisar("sessao", "{\"evento\":\"sessao\",\"estado\":\"abriu\"}");
     use std::io::Write; let _ = std::io::stdout().flush();
-    let t0 = std::time::Instant::now(); let (mut mx, mut my) = (0f32, 0f32); let mut salvo = t0; let mut pintado = t0; let mut troca = Troca::default(); let mut caixa: Option<(i64, String, bool, janela::Caixa)> = None; let mut preso: Option<(c_int, c_int, bool)> = None; let mut direito: Option<(c_int, c_int)> = None; let mut caixa_velha = false; let mut apertado = Apertado::default();
+    let t0 = std::time::Instant::now(); let (mut mx, mut my) = (0f32, 0f32); let mut salvo = t0; let mut pintado = t0; let mut troca = Troca::default(); let mut caixa: Option<(i64, String, bool, janela::Caixa)> = None; let mut preso: Option<(c_int, c_int, bool)> = None; let mut direito: Option<(c_int, c_int)> = None; let mut caixa_velha = false; let mut compondo = String::new(); let mut apertado = Apertado::default();
     let f = |m: &str| nat(m).unwrap_or(0);
     let key = f(&format!("{GL}.nativePassKeyEvent")); let mv = f(&format!("{IN}.nativePassMouseMove")); let bt = f(&format!("{IN}.nativePassMouseButton")); let wh = f(&format!("{IN}.nativePassMouseWheel")); let lk = f(&format!("{IN}.nativeGetMainWindowIsMouseLockedCenter"));
     let (e, cg, ci) = (jni::env(), class(GL), class(IN)); let mut pronto = false;
-    let mut controles = crate::controle::Controles::default(); let mut foco = true; let mut boa = false;
+    let mut controles = crate::controle::Controles::default(); let mut vibram = false; let mut gestos = crate::gestos::Gestos::default(); crate::sensores::iniciar(); let mut fusao = crate::sensores::quer().then(crate::sensores::Fusao::nova); let mut foco = true; let mut boa = false;
     let mut marca = (0u64, t0); loop { let _quadro = jni::Quadro::novo();
         if segundos.is_some_and(|s| t0.elapsed().as_secs() + 4 >= s) && marca.0 == 0 { marca = (crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst), std::time::Instant::now()) }
         // FPS real a cada 5 s em dados/fps.log (recomeça a cada execução, no máximo 2 h)
@@ -148,13 +160,13 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
             Pedido::WebSaiu(id) => if web::saiu_janela(id) { eprintln!("[web] janela fechada pelo usuário"); bus::publicar(&wv("getProtocolName"), &wv("getHandleWindowCloseId"), "{}") },
             // como no Android: a janela web fecha, o motor fica sabendo, e só então recebe o link
             Pedido::WebLink(id, u) => if web::e_atual(id) { web::fechar(); bus::publicar(&wv("getProtocolName"), &wv("getHandleWindowCloseId"), "{}"); link = Some(u); janela::chamar() },
-            Pedido::Chamar => janela::chamar(), Pedido::Link(u) => { link = Some(u); janela::chamar() } Pedido::Permissao(m, p) => { println!("[permissões] {m} {p:?}"); bus::resposta("PermissionsProtocol", m, &web::permissao(m, &p)) }
+            Pedido::Vibra(m) => bus::resposta("HapticProtocol", m, if m == "GetMotors" { crate::vibra::MOTORES } else { "{\"supportsHaptics\":true}" }), Pedido::Chamar => janela::chamar(), Pedido::Link(u) => { link = Some(u); janela::chamar() } Pedido::Permissao(m, p) => { println!("[permissões] {m} {p:?}"); bus::resposta("PermissionsProtocol", m, &web::permissao(m, &p)) }
             Pedido::Encerrar => { encerrar(act, h, &d.files); web::fechar(); web::salvar(); cedo(boa, &d.data); println!("[7] fechado pelo launcher"); return }
             Pedido::Fechar => { web::fechar(); web::salvar(); return } Pedido::Reiniciar => {} } }
         // só encaminha entrada depois que o motor desenhou algo
         if !pronto { pronto = crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) > 0; if pronto { janela::mostrar_cursor(false) } }
         if link.is_some() && PRONTO.load(std::sync::atomic::Ordering::SeqCst) { abrir_link(&link.take().unwrap()) }
-        if pronto { for c in controles.ler(foco) { controle(c) } }
+        if pronto { for c in controles.ler(foco) { controle(c) } if crate::vibra::quer() { vibrar(&mut controles, &mut vibram, foco) } if let Some(g) = gestos.tempo(std::time::Instant::now()) { gesto(g) } if let Some(f) = fusao.as_mut().filter(|_| foco) { if let Some(m) = f.passo() { movimento(m, f) } } }
         // 10 s desenhando: a versão do Roblox serve (a volta automática de versão usa isto)
         if !boa && t0.elapsed().as_secs() >= 10 && crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) > 100 { boa = true; let _ = std::fs::write(format!("{}/versao-boa", d.data), versao()); }
         let trava = pronto && lk != 0 && { let f: unsafe extern "C" fn(P, R) -> u8 = std::mem::transmute(lk); f(e, ci) != 0 };
@@ -171,7 +183,8 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
         // redesenha a caixa de texto: o conteúdo se perde se a janela sair da tela
         // o campo pode se mover ou crescer depois de receber o foco (a busca abre com animação); o motor avisa e o Android relê o lugar dele
         if let Some((_, b, _, c)) = &mut caixa { if caixa_velha || pintado.elapsed().as_millis() >= 250 { let n = n!(&format!("{GL}.nativeGetTextBoxInfo"), cg; ; R).and_then(crate::java::caixa); if let Some(n) = n.filter(|n| n != c && { let (w, h) = android::size(); n.cabe(w, h) }) { janela::editar(None, ""); janela::editar(Some(&n), b); *c = n } } } caixa_velha = false;
-        if let Some((_, b, _, c)) = &caixa { if pintado.elapsed().as_millis() >= 250 { pintado = std::time::Instant::now(); janela::editar(Some(c), b) } }
+        if caixa.is_none() { compondo.clear() } janela::ime(caixa.as_ref().filter(|_| foco).map(|c| &c.3));
+        if let Some((_, b, _, c)) = &caixa { if pintado.elapsed().as_millis() >= 250 { pintado = std::time::Instant::now(); janela::editar(Some(c), &format!("{b}{compondo}")) } }
         let z = janela::escala(); for ev in janela::eventos() {
             // sem o foco, o aviso de soltar vai para outra janela: o motor continuaria andando ou girando a câmera
             macro_rules! soltar { () => {{ direito = None; for (scan, k) in std::mem::take(&mut apertado.teclas) { let f: unsafe extern "C" fn(P, R, u8, c_int, c_int, u8) = std::mem::transmute(key); f(e, cg, 0, scan, k, 0) }
@@ -182,13 +195,17 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
                 Ev::Focus(on) => { foco = on; (alt, shift) = (false, false); if !on { soltar!() } crate::jogo::FOCO.store(on, std::sync::atomic::Ordering::SeqCst); n!(&ga("onWindowFocusChangedNative"), act; h => i64, on as u8 => u8; ()); }
                 Ev::Solta => soltar!(),
                 Ev::Cola(t) => if let Some((id, buf, manual, c)) = &mut caixa { if texto(*id, buf, *manual, 0, &t, 0) { caixa = None; janela::editar(None, "") } else { janela::editar(Some(c), buf) } },
+                // o que está sendo composto só aparece na caixa; o jogo recebe o texto pronto
+                Ev::Escreve(t) => if let Some((id, buf, manual, c)) = &mut caixa { compondo.clear(); if texto(*id, buf, *manual, 0, &t, 0) { caixa = None; janela::editar(None, "") } else { janela::editar(Some(c), buf) } },
+                Ev::Compondo(t) => if let Some((_, buf, _, c)) = &caixa { if compondo != t { compondo = t; janela::editar(Some(c), &format!("{buf}{compondo}")) } },
+                Ev::Apaga(n) => if let Some((id, buf, _, c)) = &mut caixa { apagar(buf, n); passa(*id, buf, 0); janela::editar(Some(c), buf) },
                 _ if !pronto => {}
                 Ev::Move(x, y) => { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); let (x, y) = (x as f32 / z, y as f32 / z);
                     if let Some((ax, ay, centro)) = preso { let (cx, cy) = (ax as f32 / z, ay as f32 / z); if (x, y) != (cx, cy) { if !janela::bruto() { (mx, my) = anda((mx, my), (cx, cy), (x - cx, y - cy), centro, z); f(e, ci, mx, my, x - cx, y - cy) } janela::levar(ax, ay); } }
                     else { f(e, ci, x, y, x - mx, y - my); (mx, my) = (x, y) } }
                 // ponteiro preso: só o deslocamento (Wayland ou mouse bruto no X11)
                 Ev::Rel(dx, dy) => if let Some((ax, ay, centro)) = preso { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); (mx, my) = anda((mx, my), (ax as f32 / z, ay as f32 / z), (dx, dy), centro, z); f(e, ci, mx, my, dx, dy) },
-                Ev::Toque(id, x, y, est) => { let (w, h) = android::size(); n!(&format!("{IN}.nativePassInput"), class(IN); id => c_int, x / z => f32, y / z => f32, est => c_int, (w as f32 / z) as c_int => c_int, (h as f32 / z) as c_int => c_int; ()); }
+                Ev::Toque(id, x, y, est) => { let (w, h) = android::size(); n!(&format!("{IN}.nativePassInput"), class(IN); id => c_int, x / z => f32, y / z => f32, est => c_int, (w as f32 / z) as c_int => c_int, (h as f32 / z) as c_int => c_int; ()); for g in gestos.toque(id, x / z, y / z, est, std::time::Instant::now()) { gesto(g) } }
                 Ev::Button { down, b, x, y } => match b {
                     4 | 5 => if down { let f: unsafe extern "C" fn(P, R, f32, f32, f32) = std::mem::transmute(wh); f(e, ci, x as f32 / z, y as f32 / z, if b == 4 { 1.0 } else { -1.0 }) },
                     1..=3 => { // Android: 1 = esquerdo, 2 = direito, 4 = meio; o app passa (botão - 1)
@@ -229,12 +246,14 @@ impl Troca {
 }
 /// Posição contada ao motor com o ponteiro preso: parada no centro, ou andando dentro da janela enquanto o botão direito está apertado.
 fn anda(m: (f32, f32), a: (f32, f32), d: (f32, f32), centro: bool, z: f32) -> (f32, f32) { if centro { return a } let (w, h) = android::size(); ((m.0 + d.0).clamp(0.0, (w - 1).max(0) as f32 / z), (m.1 + d.1).clamp(0.0, (h - 1).max(0) as f32 / z)) }
+/// Tira do fim ao menos `n` bytes, sem partir uma letra.
+fn apagar(b: &mut String, n: usize) { let mut f = b.len().saturating_sub(n); while !b.is_char_boundary(f) { f -= 1 } b.truncate(f) }
 /// Edição simples da caixa de texto ativa: o conteúdo inteiro é reenviado a cada tecla. Devolve true quando a edição termina.
+unsafe fn passa(id: i64, b: &str, fim: u8) { let n = b.encode_utf16().count() as c_int; n!(&format!("{GL}.syncTextboxTextAndCursorPosition2"), class(GL); s(b) => R, n => c_int; ()); n!(&format!("{GL}.nativePassText"), class(GL); id => i64, s(b) => R, fim => u8, n => c_int; ()); }
 unsafe fn texto(id: i64, b: &mut String, manual: bool, sym: u32, t: &str, state: u32) -> bool {
-    let passa = |b: &str, fim: u8| { let n = b.encode_utf16().count() as c_int; n!(&format!("{GL}.syncTextboxTextAndCursorPosition2"), class(GL); s(b) => R, n => c_int; ()); n!(&format!("{GL}.nativePassText"), class(GL); id => i64, s(b) => R, fim => u8, n => c_int; ()); };
-    match sym { 0xff08 => { b.pop(); } 0xff0d | 0xff8d => { n!(&format!("{GL}.nativeReturnPressedFromOnScreenKeyboard"), class(GL); id => i64; ()); if !manual { passa(b, 1); } return !manual } 0xff1b => { n!(&format!("{GL}.nativeReleaseFocus"), class(GL); id => i64; ()); return true }
+    match sym { 0xff08 => { b.pop(); } 0xff0d | 0xff8d => { n!(&format!("{GL}.nativeReturnPressedFromOnScreenKeyboard"), class(GL); id => i64; ()); if !manual { passa(id, b, 1); } return !manual } 0xff1b => { n!(&format!("{GL}.nativeReleaseFocus"), class(GL); id => i64; ()); return true }
         _ if t.is_empty() || state & 4 != 0 => return false, _ => b.push_str(t) }
-    passa(b, 0); false
+    passa(id, b, 0); false
 }
 /// O que o motor sabe que está apertado: teclas (código físico, KEYCODE) e botões do mouse.
 #[derive(Default)] struct Apertado { teclas: Vec<(c_int, c_int)>, botoes: Vec<c_int> }
@@ -274,6 +293,7 @@ pub fn tecla(k: u32) -> c_int { match k {
         assert_eq!((c(0x6c3, 0x6c3, 17, false), c(0x6c6, 0x6e6, 30, true), c(0xe7, 0xe7, 39, false), c(0xfe53, 0xfe53, 40, false)), (51, 29, 74, 75)); // russo, ç e til
         assert_eq!((c(0x61, 0x61, 16, false), c(0x2f, 0x2f, 89, false), c(0x2f, 0x3f, 89, true)), (29, 76, 76)); // A do francês e a barra do ABNT2
         assert_eq!((c(0xff9c, 0xffb1, 79, false), c(0xff97, 0xff97, 72, false), c(0xff97, 0xff97, 72, true), c(0xff63, 0xff63, 110, false), c(0xffe5, 0xffe5, 58, false)), (145, 19, 152, 124, 115)); } // teclado numérico, Insert e Caps Lock
+    #[test] fn apaga_letras_inteiras() { let mut b = "aé日本".to_string(); super::apagar(&mut b, 3); assert_eq!(b, "aé日"); super::apagar(&mut b, 1); assert_eq!(b, "aé"); super::apagar(&mut b, 99); assert_eq!(b, ""); }
     #[test] fn apertado() { let mut a = super::Apertado::default(); assert!(a.aperta(2, 8) && a.aperta(2, 8) && !a.aperta(2, 9)); assert_eq!((a.solta(2), a.solta(2)), (Some(8), None));
         assert!(!a.botao(0, false) && a.botao(0, true) && a.botao(0, false) && !a.botao(0, false)); } }
 #[allow(unused)] fn _u() { let _ = java::uptime; }
