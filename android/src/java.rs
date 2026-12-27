@@ -47,6 +47,7 @@ pub fn construct(c: &str, m: &M, a: &[V]) -> usize {
     if crate::verbose() { eprintln!("[java] new {c}{} ({})", m.sig, a.iter().map(|v| show(*v)).collect::<Vec<_>>().join(", ")); }
     if c == "java/lang/String" { if let (Some(o), "([BLjava/lang/String;)V" | "([B)V") = (a.first().and_then(|v| obj(v.l())), m.sig.as_str()) { if let K::Prim(b, _) = &*o.k.lock().unwrap() { return s(&String::from_utf8_lossy(b)) } } }
     let o = alloc(c); let ob = obj(o).unwrap();
+    if c == crate::app::WA { unsafe { crate::app::voz(o, a.first().map_or(0, |v| v.i())) } }
     if let ("java/lang/Integer" | "java/lang/Long" | "java/lang/Double" | "java/lang/Float" | "java/lang/Boolean", Some(v)) = (c, a.first()) { poe(ob, "value", *v); }
     for (i, v) in a.iter().enumerate() { poe(ob, &format!("arg{i}"), *v) }
     if c.ends_with("model/NativeTextBoxInfo") { for (n, v) in ["x", "y", "width", "height", "fontSize"].iter().zip(a) { poe(ob, n, *v) } }
@@ -93,6 +94,8 @@ fn call2(o: usize, m: &M, a: &[V]) -> Option<V> {
         "getClass" => return Some(V::L(class(&cname(o)))),
         _ => {} } }
     match (m.class.as_str(), m.name.as_str()) {
+        (crate::app::WA, "init" | "isCommunicationModeEnabled") | ("org/webrtc/voiceengine/AppAudioManagerBase", "hasInstance") => return Some(V::I(1)),
+        (crate::app::WA, "dispose" | "isDeviceBlacklistedForOpenSLESUsage") | ("org/webrtc/voiceengine/AppAudioManagerBase", "startCommunication" | "stopCommunication" | "setCommunicationMute" | "dispose") => return ok,
         ("java/lang/ClassLoader" | "dalvik/system/BaseDexClassLoader", "loadClass" | "findClass") => return Some(V::L(class(&t(0)))),
         ("java/lang/Class", "getName" | "getCanonicalName") => return Some(st(&cname(o).replace('/', "."))),
         ("java/lang/Class", "getSimpleName") => return Some(st(cname(o).rsplit('/').next()?)),
@@ -184,3 +187,11 @@ fn helper_call(n: &str, a: &[V], t: &dyn Fn(usize) -> String) -> Option<V> {
         _ if n.starts_with("gameActivity_") => {} _ => return None }
     eprintln!("[motor] {} {}", &n[13..], a.iter().map(|v| show(*v)).collect::<Vec<_>>().join(", ")); let _ = t; let _ = jni::class; ok
 }
+
+#[cfg(test)] mod voz { use super::*; use crate::c::*;
+    static VISTO: Mutex<Vec<i64>> = Mutex::new(vec![]);
+    #[allow(clippy::too_many_arguments)] unsafe extern "C" fn guarda(_: P, _: usize, sr: c_int, sai: c_int, ent: c_int, a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, bs: c_int, be: c_int, p: i64) { *VISTO.lock().unwrap() = vec![sr as i64, sai as i64, ent as i64, (a | b | c | d | e | f | g) as i64, bs as i64, be as i64, p]; }
+    /// Entrar num jogo com chat de voz: o construtor entrega o formato do áudio ao motor e init() responde que deu certo (com false o motor se encerra).
+    #[test] fn chat_de_voz() { unsafe { jni::init() } let wa = crate::app::WA; jni::NATIVES.lock().unwrap().get_or_insert_default().insert(format!("{wa}.nativeCacheAudioParameters"), guarda as *const () as usize);
+        let m = |n: &str, s: &str| M { class: wa.into(), name: n.into(), sig: s.into(), st: false, args: vec![], ret: b'Z' }; let o = construct(wa, &m("<init>", "(J)V"), &[V::I(0x1234_5678_9abc)]);
+        assert_eq!(*VISTO.lock().unwrap(), [48000, 1, 1, 0, 480, 480, 0x1234_5678_9abc]); assert_eq!(call(o, &m("init", "()Z"), &[]).unwrap().i(), 1); assert_eq!(call(o, &m("isDeviceBlacklistedForOpenSLESUsage", "()Z"), &[]).unwrap().i(), 0); } }
