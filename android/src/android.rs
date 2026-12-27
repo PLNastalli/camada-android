@@ -99,7 +99,9 @@ pub fn locale() -> (String, String) {
 }
 unsafe extern "C" fn cfg_lang(_: P, o: *mut u8) { let l = locale().0; std::ptr::copy_nonoverlapping(l.as_ptr(), o, 2) }
 unsafe extern "C" fn cfg_country(_: P, o: *mut u8) { let l = locale().1; std::ptr::copy_nonoverlapping(l.as_ptr(), o, 2) }
-unsafe extern "C" fn cfg_w() -> c_int { size().0 } unsafe extern "C" fn cfg_h() -> c_int { size().1 }
+// em dp, como na Configuration do lado Java
+fn dp(v: c_int) -> c_int { (v as f32 / crate::janela::escala()) as c_int }
+unsafe extern "C" fn cfg_w() -> c_int { dp(size().0) } unsafe extern "C" fn cfg_h() -> c_int { dp(size().1) }
 unsafe extern "C" fn cfg_size() -> c_int { 4 } // XLARGE
 unsafe extern "C" fn cfg_nav() -> c_int { 2 } // sem botões físicos de navegação
 

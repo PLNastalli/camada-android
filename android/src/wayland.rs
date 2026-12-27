@@ -20,9 +20,9 @@ fn iface(nome: &'static CStr, ver: c_int, m: &[&str], e: &[&str]) -> P {
     Box::leak(Box::new(Iface { nome: nome.as_ptr(), ver, nm: m.len() as c_int, m: f(m), ne: e.len() as c_int, e: f(e) })) as *mut Iface as P
 }
 /// Quem recebe cada evento.
-#[derive(Clone, Copy, PartialEq)] #[repr(usize)] enum Q { Registro = 1, Base, Sup, Janela, Assento, Ponteiro, Teclado, Relativo, Trava, Escala, Saida, Buffer, Nada, Toque }
+#[derive(Clone, Copy, PartialEq)] #[repr(usize)] enum Q { Registro = 1, Base, Sup, Janela, Assento, Ponteiro, Teclado, Relativo, Trava, Escala, Saida, Buffer, Nada, Toque, Dados, Oferta }
 struct Est { l: L, k: K, dpy: P, sup: usize, shm: P, comp: P, sub: P, base: P, decor: P, assento: P, restr: P, rel: P, vp: P, frac: P, ponteiro: P, relp: P, tecla: P, toque: P, tipo: P, dedos: Vec<(i32, f32, f32)>, cheia: bool, top: P, vista: P, trava: P, i: Ifs,
-    logico: (i32, i32), novo: (i32, i32), solta: (i32, i32), presa: bool, escala: i32, conf: bool, serie: u32, pos: (f64, f64), roda: (f64, i32), hz: f32, ctx: P, mapa: P, est: P, comp_est: P, rep: (i32, i32), segura: Option<(u32, Instant)>, ctrl: bool, mostra: bool, cursor: Option<(P, i32, i32)>, caixa: Option<[P; 3]>, saidas: Vec<(usize, String)>, ev: Vec<Ev> }
+    logico: (i32, i32), novo: (i32, i32), solta: (i32, i32), presa: bool, escala: i32, conf: bool, serie: u32, pos: (f64, f64), roda: (f64, i32), hz: f32, ctx: P, mapa: P, est: P, comp_est: P, rep: (i32, i32), segura: Option<(u32, Instant)>, ctrl: bool, mostra: bool, cursor: Option<(P, i32, i32)>, caixa: Option<[P; 3]>, saidas: Vec<(usize, String)>, copias: P, dados: P, /* ofertas de texto copiado: objeto e tipo */ ofertas: Vec<(P, &'static CStr)>, copiado: P, ev: Vec<Ev> }
 struct Ifs { base: P, xs: P, top: P, dm: P, d: P, rm: P, r: P, cm: P, t: P, vm: P, v: P, fm: P, f: P, gm: P, g: P }
 static mut E: Option<Est> = None;
 static ATIVO: AtomicBool = AtomicBool::new(false);
@@ -50,6 +50,8 @@ impl Est {
             n = compor(&self.k, self.comp_est, sym, &mut b, n) }
         let mut l = std::ptr::null(); let g = (self.k.xkb_state_key_get_layout)(self.est, k + 8); let base = if (self.k.xkb_keymap_key_get_syms_by_level)(self.mapa, k + 8, g, 0, &mut l) > 0 { *l } else { sym };
         self.ev.push(Ev::Key { down, sym, base, scan: k as i32, state: if self.ctrl { 4 } else { 0 }, rep, text: limpo(&b, n) }) }
+    /// Solta as ofertas que não são o texto copiado agora (antigas ou de arrastar).
+    unsafe fn esquecer(&mut self) { let c = self.copiado; for x in std::mem::take(&mut self.ofertas) { if x.0 == c { self.ofertas.push(x) } else { self.apaga(x.0, 2) } } }
     /// Prende o ponteiro quando o jogo quer e há um mouse.
     unsafe fn trancar(&mut self) { if self.presa && self.trava.is_null() && !self.restr.is_null() && !self.ponteiro.is_null() { self.trava = self.novo(self.restr, 1, self.i.t, &[0, self.sup as u64, self.ponteiro as u64, 0, 2]); self.ouve(self.trava, Q::Trava); self.seta(false) } }
     /// Guarda o tamanho pedido pelo ambiente. 0x0 quer dizer "escolha você": vale o último fora da tela cheia.
@@ -66,7 +68,7 @@ unsafe extern "C" fn recebe(q: *const c_void, p: P, op: u32, _: P, a: *const u64
     #[allow(static_mut_refs)] let Some(e) = E.as_mut() else { return 0 }; let u = |i: usize| *(a.add(i) as *const u32); let i = |n: usize| u(n) as i32; let fx = |n: usize| i(n) as f64 / 256.0; let q = q as usize; let eh = |x: Q| x as usize == q;
     if eh(Q::Registro) { if op == 0 { let n = txt(*a.add(1) as S); let v = u(2); let nome = u(0);
         let liga = |i: P, max: u32| (e.l.wl_proxy_marshal_array_flags)(p, 0, i, v.min(max), 0, std::hint::black_box(&mut [nome as u64, (*(i as *const Iface)).nome as u64, v.min(max) as u64, 0]).as_mut_ptr());
-        match n.as_str() { "wl_compositor" => e.comp = liga(core(c"wl_compositor_interface"), 4), "wl_subcompositor" => e.sub = liga(core(c"wl_subcompositor_interface"), 1), "wl_shm" => e.shm = liga(core(c"wl_shm_interface"), 1), "wl_seat" if e.assento.is_null() => { e.assento = liga(core(c"wl_seat_interface"), 8); e.ouve(e.assento, Q::Assento) }
+        match n.as_str() { "wl_compositor" => e.comp = liga(core(c"wl_compositor_interface"), 4), "wl_subcompositor" => e.sub = liga(core(c"wl_subcompositor_interface"), 1), "wl_data_device_manager" => e.copias = liga(core(c"wl_data_device_manager_interface"), 3), "wl_shm" => e.shm = liga(core(c"wl_shm_interface"), 1), "wl_seat" if e.assento.is_null() => { e.assento = liga(core(c"wl_seat_interface"), 8); e.ouve(e.assento, Q::Assento) }
             "wl_output" => { let o = liga(core(c"wl_output_interface"), 4); e.ouve(o, Q::Saida) } "xdg_wm_base" => { e.base = liga(e.i.base, 3); e.ouve(e.base, Q::Base) } "zxdg_decoration_manager_v1" => e.decor = liga(e.i.dm, 1), "zwp_relative_pointer_manager_v1" => e.rel = liga(e.i.rm, 1), "zwp_pointer_constraints_v1" => e.restr = liga(e.i.cm, 1),
             "wp_content_type_manager_v1" => e.tipo = liga(e.i.gm, 1), "wp_viewporter" => e.vp = liga(e.i.vm, 1), "wp_fractional_scale_manager_v1" => e.frac = liga(e.i.fm, 1), _ => {} } } }
     else if eh(Q::Base) { e.manda(p, 3, &[u(0) as u64]) }
@@ -83,6 +85,8 @@ unsafe extern "C" fn recebe(q: *const c_void, p: P, op: u32, _: P, a: *const u64
         if c & 4 == 0 && !e.toque.is_null() { e.solta(e.toque, 0); e.toque = n; for d in std::mem::take(&mut e.dedos) { e.ev.push(Ev::Toque(d.0, d.1, d.2, 2)) } }
         if c & 4 != 0 && e.toque.is_null() { e.toque = e.novo(p, 2, core(c"wl_touch_interface"), &[0]); e.ouve(e.toque, Q::Toque) }
         if c & 2 != 0 && e.tecla.is_null() { e.tecla = e.novo(p, 1, core(c"wl_keyboard_interface"), &[0]); e.ouve(e.tecla, Q::Teclado) } } }
+    else if eh(Q::Dados) { let o = *a as P; match op { 0 => { e.ouve(o, Q::Oferta); e.ofertas.push((o, c"")) } 5 => { e.copiado = o; e.esquecer() } 2 | 4 => e.esquecer(), _ => {} } }
+    else if eh(Q::Oferta) { if op == 0 { let t = txt(*a as S); let nota = |t: &str| match t { "text/plain;charset=utf-8" => 3, "UTF8_STRING" => 2, "text/plain" => 1, _ => 0 }; if let Some(x) = e.ofertas.iter_mut().find(|x| x.0 == p) { if nota(&t) > nota(x.1.to_str().unwrap()) { x.1 = match nota(&t) { 3 => c"text/plain;charset=utf-8", 2 => c"UTF8_STRING", _ => c"text/plain" } } } } }
     else if eh(Q::Toque) { let z = e.escala as f64 / 120.0; let px = |x: f64, y: f64| ((x * z) as f32, (y * z) as f32); match op {
         0 => if *a.add(2) as usize == e.sup { let (id, (x, y)) = (i(3), px(fx(4), fx(5))); e.dedos.retain(|d| d.0 != id); e.dedos.push((id, x, y)); e.ev.push(Ev::Toque(id, x, y, 0)) },
         1 => { let id = i(2); if let Some(k) = e.dedos.iter().position(|d| d.0 == id) { let d = e.dedos.remove(k); e.ev.push(Ev::Toque(id, d.1, d.2, 2)) } }
@@ -118,9 +122,10 @@ pub unsafe fn abrir(w: i32, h: i32, forcar: bool) -> Result<(), String> {
         fm: iface(c"wp_fractional_scale_manager_v1", 1, &["destroy", "get_fractional_scale no"], &[]), f: iface(c"wp_fractional_scale_v1", 1, &["destroy"], &["preferred_scale u"]),
         gm: iface(c"wp_content_type_manager_v1", 1, &["destroy", "get_surface_content_type no"], &[]), g: iface(c"wp_content_type_v1", 1, &["destroy", "set_content_type u"], &[]) };
     let ctx = (k.xkb_context_new)(0); let ce = compositor(&k, ctx);
-    E = Some(Est { l, k, dpy: d, sup: 0, shm: z, comp: z, sub: z, base: z, decor: z, assento: z, restr: z, rel: z, vp: z, frac: z, ponteiro: z, relp: z, tecla: z, toque: z, tipo: z, dedos: vec![], cheia: false, top: z, vista: z, trava: z, i, logico: (w, h), novo: (w, h), solta: (w, h), presa: false, escala: 120, conf: false, serie: 0, pos: (0., 0.), roda: (0., 0), hz: 0., ctx, mapa: z, est: z, comp_est: ce, rep: (25, 600), segura: None, ctrl: false, mostra: true, cursor: None, caixa: None, saidas: vec![], ev: vec![] });
+    E = Some(Est { l, k, dpy: d, sup: 0, shm: z, comp: z, sub: z, base: z, decor: z, assento: z, restr: z, rel: z, vp: z, frac: z, ponteiro: z, relp: z, tecla: z, toque: z, tipo: z, dedos: vec![], cheia: false, top: z, vista: z, trava: z, i, logico: (w, h), novo: (w, h), solta: (w, h), presa: false, escala: 120, conf: false, serie: 0, pos: (0., 0.), roda: (0., 0), hz: 0., ctx, mapa: z, est: z, comp_est: ce, rep: (25, 600), segura: None, ctrl: false, mostra: true, cursor: None, caixa: None, saidas: vec![], copias: z, dados: z, ofertas: vec![], copiado: z, ev: vec![] });
     #[allow(static_mut_refs)] let e = E.as_mut().unwrap(); let r = e.novo(d, 1, core(c"wl_registry_interface"), &[0]); e.ouve(r, Q::Registro); (e.l.wl_display_roundtrip)(d);
     let falta: Vec<&str> = [("wl_compositor", e.comp), ("wl_shm", e.shm), ("wl_seat", e.assento), ("xdg_wm_base", e.base)].iter().filter(|x| x.1.is_null()).map(|x| x.0).collect(); let extra: Vec<&str> = [("moldura do servidor", e.decor), ("trava do ponteiro", e.restr), ("movimento relativo", e.rel)].iter().filter(|x| x.1.is_null()).map(|x| x.0).collect();
+    if !e.copias.is_null() && !e.assento.is_null() { e.dados = e.novo(e.copias, 1, core(c"wl_data_device_interface"), &[0, e.assento as u64]); e.ouve(e.dados, Q::Dados) }
     if !falta.is_empty() || (!extra.is_empty() && !forcar) { let m = format!("o ambiente não oferece: {}", [falta, extra].concat().join(", ")); (e.l.wl_display_disconnect)(d); E = None; return Err(m) }
     let si = core(c"wl_surface_interface"); let s = e.novo(e.comp, 0, si, &[0]); e.sup = s as usize; if !e.vp.is_null() { e.vista = e.novo(e.vp, 1, e.i.v, &[0, s as u64]); if !e.frac.is_null() { let f = e.novo(e.frac, 1, e.i.f, &[0, s as u64]); e.ouve(f, Q::Escala) } }
     let xs = e.novo(e.base, 2, e.i.xs, &[0, s as u64]); e.ouve(xs, Q::Sup); e.top = e.novo(xs, 1, e.i.top, &[0]); e.ouve(e.top, Q::Janela); let ti = std::ffi::CString::new(crate::janela::titulo()).unwrap(); e.manda(e.top, 2, &[ti.as_ptr() as u64]); if !e.tipo.is_null() { let g = e.novo(e.tipo, 1, e.i.g, &[0, s as u64]); e.manda(g, 1, &[3]) } /* conteúdo: jogo */ let id = std::ffi::CString::new(crate::janela::classe()).unwrap(); e.manda(e.top, 3, &[id.as_ptr() as u64]); e.manda(e.top, 8, &[320, 240]);
@@ -133,6 +138,11 @@ unsafe fn cursor(e: &mut Est) { let c = dlopen(c"libwayland-cursor.so.0".as_ptr(
     let nome = std::env::var("XCURSOR_THEME").ok().and_then(|n| std::ffi::CString::new(n).ok()); let tam = std::env::var("XCURSOR_SIZE").ok().and_then(|n| n.parse().ok()).unwrap_or(24); let t = g!(c"wl_cursor_theme_load", (S, c_int, P) -> P)(nome.as_ref().map_or(std::ptr::null(), |n| n.as_ptr()), tam, e.shm); if t.is_null() { return }
     let f = g!(c"wl_cursor_theme_get_cursor", (P, S) -> *const u8); let mut k = f(t, c"default".as_ptr()); if k.is_null() { k = f(t, c"left_ptr".as_ptr()) } if k.is_null() { return } let im = **(k.add(8) as *const *const P as *const *const P); let b = g!(c"wl_cursor_image_get_buffer", (P) -> P)(im); if b.is_null() { return }
     let v = *(im as *const [u32; 4]); let s = e.novo(e.comp, 0, core(c"wl_surface_interface"), &[0]); e.manda(s, 1, &[b as u64, 0, 0]); e.manda(s, 2, &[0, 0, v[0] as u64, v[1] as u64]); e.manda(s, 6, &[]); e.cursor = Some((s, v[2] as i32, v[3] as i32)); }
+static COLADO: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// O outro programa escreve num cano; a leitura fica fora da thread do jogo, porque ele pode demorar.
+#[allow(static_mut_refs)] pub unsafe fn colar() { use std::{io::Read, os::fd::FromRawFd}; let Some(e) = E.as_mut() else { return }; let Some((o, tipo)) = e.ofertas.iter().copied().find(|o| o.0 == e.copiado && !o.1.is_empty()) else { return };
+    extern "C" { fn pipe2(f: *mut c_int, m: c_int) -> c_int; } let mut f = [0; 2]; if pipe2(f.as_mut_ptr(), 0o2000000) != 0 { return } e.manda(o, 1, &[tipo.as_ptr() as u64, f[1] as u64]); (e.l.wl_display_flush)(e.dpy); close(f[1]); let mut r = std::fs::File::from_raw_fd(f[0]);
+    std::thread::spawn(move || { let (mut b, mut p) = (vec![], [0u8; 4096]); loop { if poll(&mut [f[0], 1], 1, 2000) <= 0 || b.len() > 1 << 16 { break } match r.read(&mut p) { Ok(n) if n > 0 => b.extend(&p[..n]), _ => break } } *COLADO.lock().unwrap() = Some(crate::janela::de_colar(&String::from_utf8_lossy(&b))) }); }
 #[allow(static_mut_refs)] pub fn escala() -> f32 { unsafe { E.as_ref().map_or(1.0, |e| e.escala as f32 / 120.0) } }
 #[allow(static_mut_refs)] pub fn toque() -> bool { unsafe { E.as_ref().is_some_and(|e| !e.toque.is_null()) } }
 #[allow(static_mut_refs)] pub unsafe fn tela_cheia() { if let Some(e) = E.as_mut() { if e.cheia { e.manda(e.top, 12, &[]) } else { { let q = std::env::var("CAMADA_MONITOR").unwrap_or_default(); let s = e.saidas.iter().find(|s| s.1 == q).map_or(0, |s| s.0); e.manda(e.top, 11, &[s as u64]) } } (e.l.wl_display_flush)(e.dpy); } }
@@ -155,4 +165,4 @@ unsafe fn caiu(e: &mut Est) -> Vec<Ev> { eprintln!("[janela] conexão Wayland pe
     while (e.l.wl_display_prepare_read)(d) != 0 { if (e.l.wl_display_dispatch_pending)(d) < 0 { return caiu(e) } } (e.l.wl_display_flush)(d); let mut f = [(e.l.wl_display_get_fd)(d), 1]; if poll(&mut f, 1, 0) > 0 { (e.l.wl_display_read_events)(d); } else { (e.l.wl_display_cancel_read)(d) } (e.l.wl_display_dispatch_pending)(d);
     if (e.l.wl_display_get_error)(d) != 0 { return caiu(e) }
     if let Some((k, t)) = e.segura { if e.rep.0 > 0 && Instant::now() >= t { e.segura = Some((k, Instant::now() + Duration::from_millis(1000 / e.rep.0 as u64))); e.tecla_ev(k, true, true) } }
-    std::mem::take(&mut e.ev) }
+    if let Some(t) = COLADO.lock().unwrap().take() { e.ev.push(Ev::Cola(t)) } std::mem::take(&mut e.ev) }

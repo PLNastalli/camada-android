@@ -4,9 +4,11 @@ use std::sync::mpsc;
 type R = usize;
 fn nat(n: &str) -> Option<usize> {
     if let Some(f) = jni::NATIVES.lock().unwrap().as_ref().and_then(|x| x.get(n).copied()) { return Some(f) }
+    // a busca percorre todos os símbolos do motor, e o analógico do controle passa por aqui a cada movimento
+    static ACHADOS: std::sync::Mutex<Option<std::collections::HashMap<String, Option<usize>>>> = std::sync::Mutex::new(None); let mut g = ACHADOS.lock().unwrap(); let g = g.get_or_insert_default(); if let Some(r) = g.get(n) { return *r }
     let l = elf::LIB.get()?; let (c, m) = n.rsplit_once('.')?;
     let r = unsafe { l.sym(&format!("Java_{}_{}", c.replace('_', "_1").replace('$', "_00024").replace('/', "_"), m.replace('_', "_1"))) };
-    if r.is_none() { eprintln!("[camada] método nativo ausente: {n}") } r
+    if r.is_none() { eprintln!("[camada] método nativo ausente: {n}") } g.insert(n.into(), r); r
 }
 /// Chama um método nativo: (JNIEnv*, classe ou objeto, argumentos...).
 macro_rules! n { ($c:expr, $this:expr; $($a:expr => $t:ty),* ; $r:ty) => {{ if crate::verbose() { eprintln!("[app] {}", $c) }
@@ -145,7 +147,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
             Pedido::WebJs(t) => { n!(&format!("{WV}.signalJavascriptCallback"), class(WV); s(&t) => R; ()); }
             Pedido::WebSaiu(id) => if web::saiu_janela(id) { eprintln!("[web] janela fechada pelo usuário"); bus::publicar(&wv("getProtocolName"), &wv("getHandleWindowCloseId"), "{}") },
             Pedido::Chamar => janela::chamar(), Pedido::Link(u) => { link = Some(u); janela::chamar() } Pedido::Permissao(m, p) => { println!("[permissões] {m} {p:?}"); bus::resposta("PermissionsProtocol", m, &web::permissao(m, &p)) }
-            Pedido::Encerrar => { encerrar(act, h, &d.files); web::fechar(); web::salvar(); println!("[7] fechado pelo launcher"); return }
+            Pedido::Encerrar => { encerrar(act, h, &d.files); web::fechar(); web::salvar(); cedo(boa, &d.data); println!("[7] fechado pelo launcher"); return }
             Pedido::Fechar => { web::fechar(); web::salvar(); return } Pedido::Reiniciar => {} } }
         // só encaminha entrada depois que o motor desenhou algo
         if !pronto { pronto = crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) > 0; if pronto { janela::mostrar_cursor(false) } }
@@ -173,10 +175,11 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
             macro_rules! soltar { () => {{ direito = None; for (scan, k) in std::mem::take(&mut apertado.teclas) { let f: unsafe extern "C" fn(P, R, u8, c_int, c_int, u8) = std::mem::transmute(key); f(e, cg, 0, scan, k, 0) }
                 for b in std::mem::take(&mut apertado.botoes) { let f: unsafe extern "C" fn(P, R, f32, f32, u8, c_int) = std::mem::transmute(bt); f(e, ci, mx, my, 0, b) } }} }
             match ev {
-                Ev::Close => { encerrar(act, h, &d.files); web::fechar(); web::salvar(); println!("[7] janela fechada"); return }
+                Ev::Close => { encerrar(act, h, &d.files); web::fechar(); web::salvar(); cedo(boa, &d.data); println!("[7] janela fechada"); return }
                 Ev::Size(..) => troca.mudou(std::time::Instant::now()),
                 Ev::Focus(on) => { foco = on; (alt, shift) = (false, false); if !on { soltar!() } crate::jogo::FOCO.store(on, std::sync::atomic::Ordering::SeqCst); n!(&ga("onWindowFocusChangedNative"), act; h => i64, on as u8 => u8; ()); }
                 Ev::Solta => soltar!(),
+                Ev::Cola(t) => if let Some((id, buf, manual, c)) = &mut caixa { if texto(*id, buf, *manual, 0, &t, 0) { caixa = None; janela::editar(None, "") } else { janela::editar(Some(c), buf) } },
                 _ if !pronto => {}
                 Ev::Move(x, y) => { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); let (x, y) = (x as f32 / z, y as f32 / z);
                     if let Some((ax, ay, centro)) = preso { let (cx, cy) = (ax as f32 / z, ay as f32 / z); if (x, y) != (cx, cy) { if !janela::bruto() { (mx, my) = anda((mx, my), (cx, cy), (x - cx, y - cy), centro, z); f(e, ci, mx, my, x - cx, y - cy) } janela::levar(ax, ay); } }
@@ -202,12 +205,15 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
                 Ev::Key { sym: 0xffc9, down, rep, .. } => if down && !rep { if shift { crate::captura::alternar_gravacao() } else { crate::captura::foto() } },
                 Ev::Key { sym, base, scan, rep, text, state, .. } => {
                     match base { 0xffe9 => alt = true, 0xffe1 | 0xffe2 => shift = true, _ => {} }
+                    if caixa.is_some() && base == 0x76 && state & 4 != 0 { if !rep { janela::colar() } continue }
                     if let Some((id, buf, manual, c)) = &mut caixa { if texto(*id, buf, *manual, sym, &text, state) { caixa = None; janela::editar(None, "") } else { janela::editar(Some(c), buf) } continue }
                     let k = codigo(base, sym, scan, shift); if k != 0 && apertado.aperta(scan, k) { let f: unsafe extern "C" fn(P, R, u8, c_int, c_int, u8) = std::mem::transmute(key); f(e, cg, 1, scan, k, rep as u8) } }
             }
         }
     }
 }
+/// Fechado por escolha antes dos 10 s, com o jogo já na tela: a volta automática de versão não conta como falha.
+fn cedo(boa: bool, dados: &str) { if !boa && crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) > 0 { let _ = std::fs::write(format!("{dados}/fechou"), ""); } }
 /// O que fazer depois que a janela muda de tamanho.
 #[derive(Debug, PartialEq)] enum Passo { Nada, Avisar, Seguiu, Refazer }
 /// Arrastar a borda gera muitos tamanhos: espera parar 250 ms. No Vulkan o motor refaz sozinho a imagem no tamanho novo, então basta avisar. Tirar e devolver a superfície, como numa rotação de tela, faz ele desligar a placa,

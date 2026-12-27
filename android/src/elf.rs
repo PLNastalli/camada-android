@@ -48,11 +48,12 @@ pub struct Report { pub relocs: usize, pub missing: Vec<String> }
 
 pub unsafe fn load(path: &str, resolve: &dyn Fn(&str) -> Option<usize>, stub: &dyn Fn(&str) -> usize) -> Result<(Lib, Report), String> {
     let f = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
-    let d = std::fs::read(path).map_err(|e| e.to_string())?;
-    if d.len() < 64 || &d[..6] != b"\x7fELF\x02\x01" || u16a(&d, 18) != 62 || u16a(&d, 16) != 3 { return Err("não é uma biblioteca ELF x86-64".into()); }
+    // só os cabeçalhos: o resto da biblioteca (mais de 100 MB) é mapeado, sem passar pela memória
+    let le = |o: usize, n: usize| -> Result<Vec<u8>, String> { use std::os::unix::fs::FileExt; let mut b = vec![0; n]; f.read_exact_at(&mut b, o as u64).map(|_| b).map_err(|_| "cabeçalhos truncados".to_string()) }; let d = le(0, 64)?;
+    if &d[..6] != b"\x7fELF\x02\x01" || u16a(&d, 18) != 62 || u16a(&d, 16) != 3 { return Err("não é uma biblioteca ELF x86-64".into()); }
     let (pho, phn) = (u64a(&d, 32) as usize, u16a(&d, 56) as usize);
-    if pho + phn * 56 > d.len() { return Err("cabeçalhos truncados".into()); }
-    let ph: Vec<(u32, u32, [usize; 4])> = (0..phn).map(|i| { let o = pho + i * 56;
+    let d = le(pho, phn * 56)?;
+    let ph: Vec<(u32, u32, [usize; 4])> = (0..phn).map(|i| { let o = i * 56;
         (u32a(&d, o), u32a(&d, o + 4), [u64a(&d, o + 8) as usize, u64a(&d, o + 16) as usize, u64a(&d, o + 32) as usize, u64a(&d, o + 40) as usize]) }).collect();
     if ph.iter().any(|p| p.0 == 7) { return Err("segmento TLS nativo ainda não suportado".into()); }
     let up = |x: usize| (x + 4095) & !4095;
@@ -123,6 +124,7 @@ impl Lib {
 }
 #[cfg(test)]
 mod t { use super::*;
+    #[test] fn arquivos_ruins() { let p = std::env::temp_dir().join(format!("camada-elf{}", std::process::id())); let s = p.to_str().unwrap(); let erro = |d: &[u8]| { std::fs::write(&p, d).unwrap(); unsafe { load(s, &|_| None, &|_| 0) }.err().unwrap() }; assert_eq!(erro(b"\x7fELF"), "cabeçalhos truncados"); assert!(erro(&[0; 80]).contains("ELF")); let mut c = [0u8; 80]; c[..6].copy_from_slice(b"\x7fELF\x02\x01"); c[16] = 3; c[18] = 62; c[32] = 64; c[56] = 9; assert_eq!(erro(&c), "cabeçalhos truncados"); std::fs::remove_file(p).unwrap(); }
     #[test] fn grupos() {
         // 3 relocações: grupo de 2 (mesmo info e delta), depois 1 com adendo
         let d = [b"APS2".as_slice(), &[3, 0x10, 2, 3, 8, 7, 1, 8, 4, 1, 0x7f]].concat();

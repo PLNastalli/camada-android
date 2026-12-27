@@ -122,6 +122,11 @@ unsafe fn file_thunk(real: usize) -> usize {
 }
 /// Copia código para memória executável.
 pub unsafe fn code(c: &[u8]) -> usize {
+    // duas vistas da mesma memória, uma para gravar e outra para executar: outra thread pode estar rodando o código vizinho
+    static DUAS: std::sync::Mutex<(usize, usize, usize)> = std::sync::Mutex::new((0, 0, 0)); { let mut g = DUAS.lock().unwrap(); if g.2 < c.len() { let n = (1 << 16).max(c.len()); let fd = syscall(319, c"camada-codigo".as_ptr(), 1u32) as c_int; if fd >= 0 { extern "C" { fn ftruncate(f: c_int, n: i64) -> c_int; fn close(f: c_int) -> c_int; }
+        if ftruncate(fd, n as i64) == 0 { let (w, x) = (mmap(null_mut(), n, 3, 1, fd, 0) as usize, mmap(null_mut(), n, 5, 1, fd, 0) as usize); if w != usize::MAX && x != usize::MAX { *g = (w, x, n) } } close(fd); } }
+        if g.2 >= c.len() { std::ptr::copy_nonoverlapping(c.as_ptr(), g.0 as *mut u8, c.len()); let (x, k) = (g.1, ((c.len() + 15) & !15).min(g.2)); *g = (g.0 + k, g.1 + k, g.2 - k); return x } }
+    // sistemas que não deixam executar um memfd
     static CUR: std::sync::Mutex<(usize, usize)> = std::sync::Mutex::new((0, 0));
     let mut g = CUR.lock().unwrap();
     if g.0 + c.len() > g.1 { let p = mmap(null_mut(), 1 << 16, 3, 0x22, -1, 0) as usize; *g = (p, p + (1 << 16)); }
@@ -230,3 +235,7 @@ unsafe fn alias(n: &str) -> Option<usize> {
         "strtold_l" => "strtof128_l", "roundl" => "roundf128", "llroundl" => "llroundf128",
         _ => n })
 }
+#[cfg(test)] mod t { use super::*;
+    /// Uma thread executa um trecho enquanto outra acrescenta trechos na mesma página.
+    #[test] fn codigo_em_uso() { unsafe { let f: unsafe extern "C" fn() -> c_int = std::mem::transmute(code(&[0xb8, 7, 0, 0, 0, 0xc3])); let fim = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)); let g = fim.clone(); let h = std::thread::spawn(move || { let mut n = 0u64; while !g.load(std::sync::atomic::Ordering::SeqCst) { assert_eq!(f(), 7); n += 1 } n });
+        for i in 0..3000u32 { let x: unsafe extern "C" fn() -> u32 = std::mem::transmute(code(&[&[0xb8][..], &i.to_le_bytes(), &[0xc3]].concat())); assert_eq!(x(), i) } fim.store(true, std::sync::atomic::Ordering::SeqCst); assert!(h.join().unwrap() > 0); } } }

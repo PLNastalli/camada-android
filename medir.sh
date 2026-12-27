@@ -12,8 +12,10 @@ mem() { local p; for p in "$@"; do cat "/proc/$p/smaps_rollup" 2>/dev/null; done
 declare -A P A; for c in camada sober cordial; do P[$c]=$(grupo $c | tr '\n' ' '); [ -n "${P[$c]}" ] && A[$c]=$(tempo ${P[$c]}); done
 [ ${#A[@]} -gt 0 ] || { echo "Nenhum cliente do Roblox aberto."; exit 1; }
 sleep "$s"; V=$(nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader,nounits 2>/dev/null; nvidia-smi pmon -c 1 -s m 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $2", "$4}')
+# AMD e Intel: o kernel conta por processo em fdinfo; o mesmo cliente do driver aparece em vários descritores
+amd() { local p; for p in "$@"; do cat /proc/"$p"/fdinfo/* 2>/dev/null; echo; done | awk '/^pos:/ {c = ""} /^drm-client-id:/ {c = $2} /^drm-(memory|resident)-(vram|local)[0-9]*:/ && c != "" {k = $2 * ($3 == "MiB" ? 1024 : 1); if (k > m[c]) m[c] = k} END {for (i in m) s += m[i]; if (s) printf "%d", s / 1024}'; }
 printf '%-9s %10s %12s %12s\n' cliente "CPU (%)" "memória MB" "vídeo MB"
 for c in camada sober cordial; do [ -n "${A[$c]:-}" ] || continue; d=$(( $(tempo ${P[$c]}) - ${A[$c]} ))
-  g=$(sort -u <<<"$V" | awk -F', *' -v l=" ${P[$c]}" 'index(l, " "$1" ") && $2 ~ /^[0-9]+$/ && $2 > m[$1] {m[$1] = $2} END {for (i in m) s += m[i]; print s ? s : "-"}')
+  g=$(sort -u <<<"$V" | awk -F', *' -v l=" ${P[$c]}" 'index(l, " "$1" ") && $2 ~ /^[0-9]+$/ && $2 > m[$1] {m[$1] = $2} END {for (i in m) s += m[i]; print s ? s : "-"}'); [ "$g" != - ] || { g=$(amd ${P[$c]}); g=${g:--}; }
   printf '%-9s %10s %12s %12s\n' $c "$(awk "BEGIN {printf \"%.0f\", 100 * $d / $hz / $s}")" "$(mem ${P[$c]})" "$g"; done
 echo "CPU: 100% = um núcleo inteiro. Memória: PSS (a parte compartilhada é dividida entre os processos)."

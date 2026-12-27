@@ -11,6 +11,7 @@ x! { XInitThreads() -> c_int; XSetErrorHandler(P) -> P; XOpenDisplay(S) -> D; XD
     XInternAtom(D, S, c_int) -> c_long; XSetWMProtocols(D, W, *mut c_long, c_int) -> c_int; XLookupString(*mut [i64; 24], *mut u8, c_int, *mut c_long, P) -> c_int; XkbKeycodeToKeysym(D, u8, c_int, c_int) -> c_long;
     XWarpPointer(D, W, W, c_int, c_int, u32, u32, c_int, c_int) -> c_int; XGrabPointer(D, W, c_int, u32, c_int, c_int, W, c_long, c_long) -> c_int; XUngrabPointer(D, c_long) -> c_int;
     XDestroyWindow(D, W) -> c_int; XGetImage(D, W, c_int, c_int, u32, u32, c_long, c_int) -> P; XGetPixel(P, c_int, c_int) -> c_long; XDestroyImage(P) -> c_int; XDefaultVisual(D, c_int) -> P; XDefaultScreen(D) -> c_int;
+    XConvertSelection(D, c_long, c_long, c_long, W, c_long) -> c_int; XGetWindowProperty(D, W, c_long, c_long, c_long, c_int, c_long, *mut c_long, *mut c_int, *mut u64, *mut u64, *mut *mut u8) -> c_int; XFree(P) -> c_int;
     XkbSetDetectableAutoRepeat(D, c_int, P) -> c_int; XCreateBitmapFromData(D, W, *const u8, u32, u32) -> c_long; XCreatePixmapCursor(D, c_long, c_long, *mut [u64; 3], *mut [u64; 3], u32, u32) -> c_long; }
 static LX: OnceLock<X> = OnceLock::new();
 static DPY: AtomicUsize = AtomicUsize::new(0);
@@ -24,7 +25,7 @@ pub fn wayland() -> Option<(P, usize)> { wl::tela() }
 fn wid() -> W { WIN.xid.load(SeqCst) as W }
 #[derive(Debug, Clone, PartialEq)]
 /// Em Key, `sym` é o símbolo digitado e `base` o da mesma tecla sem Shift nem AltGr. Solta: o teclado ou o mouse sumiu com algo apertado.
-pub enum Ev { Size(i32, i32), Key { down: bool, sym: u32, base: u32, scan: i32, state: u32, rep: bool, text: String }, Button { down: bool, b: u32, x: i32, y: i32 }, Move(i32, i32), Rel(f32, f32), /* id, x, y, 0 começo 1 movimento 2 fim */ Toque(i32, f32, f32, i32), Focus(bool), Solta, Close }
+pub enum Ev { Size(i32, i32), Key { down: bool, sym: u32, base: u32, scan: i32, state: u32, rep: bool, text: String }, Button { down: bool, b: u32, x: i32, y: i32 }, Move(i32, i32), Rel(f32, f32), /* id, x, y, 0 começo 1 movimento 2 fim */ Toque(i32, f32, f32, i32), Focus(bool), Solta, /* texto da área de transferência */ Cola(String), Close }
 
 /// Sem isto, qualquer erro do X11 (ex.: ler pixel de janela fora da tela) encerraria o jogo.
 unsafe extern "C" fn erro_x(_: D, e: *const u8) -> c_int { eprintln!("[janela] erro X11 ignorado: código {} pedido {}", *e.add(32), *e.add(33)); 0 }
@@ -131,6 +132,10 @@ pub unsafe fn editar(c: Option<&Caixa>, texto: &str) {
     if let Some(n) = cairo::<unsafe extern "C" fn(D, W, P, c_int, c_int) -> P>(c"cairo_xlib_surface_create") { desenha(n(d, w, (x.XDefaultVisual)(d, (x.XDefaultScreen)(d)), c.w, c.h), c, &t, Some(f)); } (x.XFlush)(d);
 }
 fn mostra(c: Option<&Caixa>, t: &str) -> std::ffi::CString { let t = if c.is_some_and(|c| c.senha) { "•".repeat(t.chars().count()) } else { t.replace('\n', " ") }; std::ffi::CString::new(t.replace('\0', "")).unwrap() }
+/// Uma linha só, sem controles e de tamanho razoável.
+pub fn de_colar(t: &str) -> String { t.trim_end_matches(['\n', '\r']).replace("\r\n", " ").chars().map(|c| if matches!(c, '\n' | '\t') { ' ' } else { c }).filter(|c| !c.is_control()).take(4000).collect() }
+/// Pede o texto copiado; ele chega depois, por Ev::Cola. Só quando a pessoa cola numa caixa do jogo.
+pub unsafe fn colar() { if wl::ativo() { return wl::colar() } let Some(x) = LX.get() else { return }; let d = dpy(); let a = |n: &std::ffi::CStr| (x.XInternAtom)(d, n.as_ptr(), 0); (x.XConvertSelection)(d, a(c"CLIPBOARD"), a(c"UTF8_STRING"), a(c"CAMADA_COLAR"), wid(), 0); (x.XFlush)(d); }
 pub unsafe fn eventos() -> Vec<Ev> {
     if wl::ativo() { return wl::eventos() }
     let mut v = vec![]; let Some(x) = LX.get() else { return v };
@@ -152,6 +157,8 @@ pub unsafe fn eventos() -> Vec<Ev> {
                 let (a, b) = (if tem(0) { *val } else { 0.0 }, if tem(1) { *val.add(tem(0) as usize) } else { 0.0 }); if let Some(Ev::Rel(x, y)) = v.last_mut() { *x += a as f32; *y += b as f32 } else { v.push(Ev::Rel(a as f32, b as f32)) } } (xi.solta)(dpy(), e.as_mut_ptr()) } },
             t @ (9 | 10) => { HELD = [false; 256]; v.push(Ev::Focus(t == 9)) }
             22 => { let (w, h) = (i(56), i(60)); if (w, h) != crate::android::size() { WIN.w.store(w, SeqCst); WIN.h.store(h, SeqCst); v.push(Ev::Size(w, h)) } }
+            31 if e[7] != 0 => { let (mut t, mut f, mut n, mut r, mut p) = (0, 0, 0u64, 0u64, std::ptr::null_mut()); let u8s = (x.XInternAtom)(dpy(), c"UTF8_STRING".as_ptr(), 0);
+                if (x.XGetWindowProperty)(dpy(), wid(), e[7], 0, 16384, 1, 0, &mut t, &mut f, &mut n, &mut r, &mut p) == 0 && !p.is_null() { if t == u8s && f == 8 { v.push(Ev::Cola(de_colar(&String::from_utf8_lossy(std::slice::from_raw_parts(p, n as usize))))) } (x.XFree)(p as P); } }
             33 if e[7] as usize == DEL.load(SeqCst) => v.push(Ev::Close),
             _ => {}
         }
@@ -159,6 +166,7 @@ pub unsafe fn eventos() -> Vec<Ev> {
     v
 }
 #[cfg(test)] mod t { use super::*;
+    #[test] fn texto_colado() { assert_eq!(de_colar("olá\r\nmundo\tç\u{7}\n"), "olá mundo ç"); assert_eq!(de_colar(&"é".repeat(9000)).chars().count(), 4000); }
     /// Numa tela virtual (CAMADA_TESTE_TELA=1): com o ponteiro preso, o movimento cru do mouse chega como deslocamento.
     #[test] fn mouse_bruto() { if std::env::var_os("CAMADA_TESTE_TELA").is_none() { return } unsafe { std::env::set_var("CAMADA_JANELA", "x11"); abrir(640, 480).unwrap();
         let lx = dlopen(c"libX11.so.6".as_ptr(), 2); let pega: unsafe extern "C" fn(D, W, *mut [S; 2]) -> c_int = std::mem::transmute(dlsym(lx, c"XGetClassHint".as_ptr())); let mut c = [std::ptr::null(); 2]; assert!(pega(dpy(), wid(), &mut c) != 0); assert_eq!((txt(c[0]), txt(c[1])), (classe(), classe()));

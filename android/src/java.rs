@@ -117,7 +117,7 @@ fn call2(o: usize, m: &M, a: &[V]) -> Option<V> {
             "supportsLowLatency" | "lowLatencyFlag" => return Some(V::I(!std::env::var("CAMADA_AUDIO").is_ok_and(|v| v.eq_ignore_ascii_case("audiotrack")) as i64)),
             "supportsAAudio" | "proAudioFlag" | "isBluetoothOn" => return ok, _ => {} },
         ("com/roblox/platform/util/DeviceUtils", "getScreenPhysicalSizeInMillimeters") => { let (w, h) = android::size(); return Some(V::L(with("android/graphics/Point", &[("x", V::I((w as f32 * 25.4 / 96.0) as i64)), ("y", V::I((h as f32 * 25.4 / 96.0) as i64))]))) }
-        ("com/roblox/client/LocalStorageManager", "getAllocatableBytes") => return Some(V::I(8 << 30)),
+        ("com/roblox/client/LocalStorageManager", "getAllocatableBytes") => return Some(V::I(livre(&DIRS.get().map_or("/".into(), |d| d.files.clone())))),
         ("java/util/Locale", "getScript" | "getVariant") => return Some(st("")),
         ("java/util/Locale", "getDefault") => { let (l, c) = android::locale(); return Some(V::L(with("java/util/Locale", &[("language", st(&l)), ("country", st(&c))]))) }
         ("java/util/Locale", "getLanguage") => return Some(st(&android::locale().0)), ("java/util/Locale", "getCountry") => return Some(st(&android::locale().1)),
@@ -125,7 +125,7 @@ fn call2(o: usize, m: &M, a: &[V]) -> Option<V> {
         ("java/lang/System", "currentTimeMillis") => return Some(V::I(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64)),
         ("android/os/SystemClock", "elapsedRealtime" | "uptimeMillis") | ("com/roblox/universalapp/logging/LoggingProtocol", "getProcessTimestamp") => return Some(V::I(uptime())),
         ("com/roblox/engine/jni/NativeGLJavaInterface", n) => return gl_java(n, a, &t),
-        ("com/roblox/engine/jni/user/NativeUserJavaInterface", n) => return Some(match n { "getUserId" => V::I(crate::web::usuario().get("userId").n().unwrap_or(-1)), "getUsername" => st(crate::web::usuario().get("username").t()), "getDisplayName" => st(crate::web::usuario().get("displayName").t()), "getTheme" => st("dark"), "getIsUnder13" | "getHasRobloxSubscription" | "getMembershipType" => V::I(0), _ => st("") }),
+        ("com/roblox/engine/jni/user/NativeUserJavaInterface", n) => return Some(match n { "getUserId" => V::I(crate::web::usuario().get("userId").n().unwrap_or(-1)), "getUsername" => st(crate::web::usuario().get("username").t()), "getDisplayName" => st(crate::web::usuario().get("displayName").t()), "getTheme" => st("dark"), "getIsUnder13" => V::I(crate::web::menor_de_13(&crate::web::usuario()) as i64), "getHasRobloxSubscription" | "getMembershipType" => V::I(0), _ => st("") }),
         ("com/roblox/engine/jni/locale/NativeLocaleJavaInterface", _) => { let (l, c) = android::locale(); return Some(st(&format!("{l}_{c}").to_lowercase())) }
         ("com/roblox/client/startup/MainGameActivity" | "com/google/androidgamesdk/GameActivity", n) => match n {
             "getNativeHelper" => return Some(V::L(helper())), "bootstrapTheApp" => { pede(Pedido::Iniciar); return ok } "syncCookiesFromEngine" => { pede(Pedido::Sessao); return ok } "requestOrientationAsDefault" | "setWindowFlags" | "setImeEditorInfoFields" | "setImeEditorInfo" => return ok,
@@ -153,7 +153,10 @@ fn call2(o: usize, m: &M, a: &[V]) -> Option<V> {
     #[cfg(test)] if m.name == "eco" { return Some(V::F(a.iter().map(|v| match v { V::I(i) => *i as f32, V::F(f) => *f, V::D(d) => *d as f32, _ => 0. }).sum())) }
     None
 }
-pub fn uptime() -> i64 { std::fs::read_to_string("/proc/uptime").ok().and_then(|t| Some((t.split(' ').next()?.parse::<f64>().ok()? * 1000.0) as i64)).unwrap_or(0) }
+/// Espaço livre de verdade para quem não é administrador, em bytes.
+fn livre(p: &str) -> i64 { extern "C" { fn statvfs(p: *const std::ffi::c_char, o: *mut [u64; 16]) -> std::ffi::c_int; } let mut o = [0u64; 16]; let Ok(c) = std::ffi::CString::new(p) else { return 0 }; if unsafe { statvfs(c.as_ptr(), &mut o) } != 0 { return 8 << 30 } (o[1] as i64).saturating_mul(o[4] as i64) }
+/// CLOCK_BOOTTIME, em milissegundos. O /proc/uptime dá o mesmo valor, mas de 10 em 10 ms.
+pub fn uptime() -> i64 { extern "C" { fn clock_gettime(c: std::ffi::c_int, t: *mut [i64; 2]) -> std::ffi::c_int; } let mut t = [0; 2]; unsafe { clock_gettime(7, &mut t); } t[0] * 1000 + t[1] / 1_000_000 }
 fn gl_java(n: &str, a: &[V], t: &dyn Fn(usize) -> String) -> Option<V> {
     let ok = Some(V::I(0));
     match n {

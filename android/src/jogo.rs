@@ -33,7 +33,7 @@ pub fn iniciar() { let volta = crate::ajustes::ligado("CAMADA_RECONECTAR", true)
     if olha || crate::painel::aberto() { let p = testar(); PING.store(p.unwrap_or(!0), SeqCst); let mut g = E.lock().unwrap(); let e = g.get_or_insert_default(); let ag = Instant::now(); if p.is_none() { bons = 0; e.sem_rede = Some(ag) } else { bons += 1 }
         if let (true, Some(c), Some((l, _))) = (volta, e.caiu, e.lugar) { if bons >= 2 && ag.duration_since(c).as_secs() >= 5 { e.voltas.retain(|v| ag.duration_since(*v).as_secs() < 900); let sim = deve_voltar(c, e.sem_rede, ag, e.voltas.len()); anotar(e, true); e.caiu = None;
             if sim { e.voltas.push(ag); println!("[rede] a internet voltou; entrando de novo no jogo {l}"); crate::java::pede(crate::java::Pedido::Link(format!("roblox://experiences/start?placeId={l}"))) } else { println!("[rede] a desconexão não foi por queda da internet; não vou entrar de novo") } } } }
-    std::thread::sleep(Duration::from_secs(if caiu { 2 } else { 5 })) } }); }
+    std::thread::sleep(Duration::from_secs(if caiu { 2 } else if crate::painel::aberto() { 5 } else { 10 })) } }); }
 /// Há uma partida aberta?
 pub fn jogando() -> bool { E.lock().unwrap().as_ref().is_some_and(|e| e.lugar.is_some()) }
 /// Carregando: os primeiros 30 s depois de entrar. O motor monta o jogo um pouco por quadro, então segurar os quadros atrasaria a entrada.
