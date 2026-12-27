@@ -17,5 +17,5 @@ done
 export RUSTFLAGS="-C linker=rust-lld -C linker-flavor=ld.lld -L $L -C link-arg=--dynamic-linker=/lib64/ld-linux-x86-64.so.2 -C link-arg=--start-lib -C link-arg=$L/inicio.o -C link-arg=--end-lib --remap-path-prefix=$HOME=~"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
 export CC="$PWD/lig/cc" AR="$PWD/lig/ar" PKG_CONFIG="$PWD/lig/pkg-config" RUST_FONTCONFIG_DLOPEN=1
-[ "$1" = testar ] && { shift; exec cargo test "$@"; }
-exec cargo build --release "$@"
+[ "$1" = testar ] && { shift; exec cargo test --locked "$@"; }
+exec cargo build --release --locked "$@"

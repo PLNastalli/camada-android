@@ -35,7 +35,7 @@ fn gcm(k: &[u8; 32], iv: &[u8], d: &[u8], etiqueta: Option<&[u8]>) -> R<Vec<u8>>
     if let Some(e) = etiqueta { ok = ok && ctrl(c, 0x11, 16, e.as_ptr() as P) == 1 } ok = ok && fim(c, o.as_mut_ptr().add(a as usize), &mut b) == 1; o.truncate((a + b) as usize); if ok && etiqueta.is_none() { let mut e = [0u8; 16]; ok = ctrl(c, 0x10, 16, e.as_mut_ptr() as P) == 1; o.extend(e) } livre(c); if ok { Ok(o) } else { Err("não consegui cifrar ou decifrar".into()) } } }
 fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 /// RSA PKCS#1 v1.5 com SHA-256, usando a chave de dentro do certificado.
-fn rsa(cert: &[u8], dados: &[u8], ass: &[u8]) -> R<bool> { unsafe {
+pub fn rsa(cert: &[u8], dados: &[u8], ass: &[u8]) -> R<bool> { unsafe {
     let l = cripto()?; let z = std::ptr::null_mut(); let mut p = cert.as_ptr(); let x = fun!(l, "d2i_X509", (P, *mut *const u8, c_long) -> P)(z, &mut p, cert.len() as c_long); if x.is_null() { return Err("certificado inválido".into()) }
     let k = fun!(l, "X509_get_pubkey", (P) -> P)(x); let c = fun!(l, "EVP_MD_CTX_new", () -> P)();
     let ok = !k.is_null() && !c.is_null() && fun!(l, "EVP_DigestVerifyInit", (P, P, P, P, P) -> c_int)(c, z, fun!(l, "EVP_sha256", () -> P)(), z, k) == 1

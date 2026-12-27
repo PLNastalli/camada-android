@@ -15,6 +15,13 @@ pub fn nova() -> R<Option<String>> { let j = json(&String::from_utf8_lossy(&curl
 fn soma(t: &str, n: &str) -> Option<String> { t.lines().find_map(|l| { let (s, r) = l.split_once(' ')?; (r.trim_start_matches([' ', '*']) == n && s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| s.to_ascii_lowercase()) }) }
 fn confere(p: &Path, s: &str) -> bool { std::fs::read(p).is_ok_and(|d| crate::pacote::soma(&d).is_ok_and(|x| x == s)) }
 
+// ---- assinatura das somas. A soma e o programa saem do mesmo lugar; a chave da assinatura fica só com quem publica, fora do GitHub (empacotar/assinar.sh)
+/// Certificado de quem publica. Vazio enquanto a chave não existe: aí nada é conferido.
+const DONO: &[u8] = include_bytes!("../../empacotar/assinatura.der");
+/// Só pode virar true depois de sair uma versão assinada; antes disso ninguém conseguiria atualizar.
+const EXIGE: bool = false;
+fn assinada(dono: &[u8], somas: &[u8], ass: Option<&[u8]>, exige: bool) -> R<()> { if dono.is_empty() { return Ok(()) } match ass { Some(a) if crate::pacote::rsa(dono, somas, a)? => Ok(()), Some(_) => Err("a assinatura da versão nova não confere; nada foi trocado".into()), None if exige => Err("a versão nova ainda não foi assinada".into()), None => Ok(()) } }
+
 // ---- travas (flock): somem sozinhas quando o processo acaba, mesmo se ele falhar
 const JUNTO: i32 = 1; const SO_EU: i32 = 2;
 /// None: outro processo segura a trava. `espera`: por quantas vezes de 50 ms insistir.
@@ -41,7 +48,10 @@ fn preparar(i: &Item, baixa: &dyn Fn(&str, &Path) -> R<()>) -> R<()> { use std::
     if !confere(&n, &i.soma) { let r = baixa(i.nome, &n).and_then(|_| if confere(&n, &i.soma) { Ok(()) } else { Err(format!("{}: a soma não confere; nada foi trocado", i.nome)) }); if r.is_err() { let _ = std::fs::remove_file(&n); return r } }
     std::fs::set_permissions(&n, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     // se não abre, o .novo fica: sem ele, cada abertura do launcher baixaria tudo outra vez
-    if Command::new(&n).arg(i.prova).stdin(Stdio::null()).stdout(Stdio::null()).status().is_ok_and(|s| s.success()) { Ok(()) } else { Err(format!("{}: a versão nova não abre neste sistema; nada foi trocado", i.nome)) } }
+    let prova = || Command::new(&n).arg(i.prova).stdin(Stdio::null()).stdout(Stdio::null()).status(); let mut r = prova();
+    // "arquivo ocupado" (ETXTBSY): um processo que está nascendo ainda segura o arquivo recém-gravado; passa em instantes
+    for _ in 0..20 { if !r.as_ref().is_err_and(|e| e.raw_os_error() == Some(26)) { break } std::thread::sleep(Duration::from_millis(20)); r = prova() }
+    if r.is_ok_and(|s| s.success()) { Ok(()) } else { Err(format!("{}: a versão nova não abre neste sistema; nada foi trocado", i.nome)) } }
 /// Troca todos ou nenhum. Os programas de antes ficam com o final .anterior.
 fn trocar(v: &[Item]) -> R<()> { let guarda = |i: &Item| ao_lado(&i.alvo, ".guarda"); let limpa = || for i in v { let _ = std::fs::remove_file(guarda(i)); }; limpa();
     for i in v { if let Err(e) = std::fs::hard_link(&i.alvo, guarda(i)).or_else(|_| std::fs::copy(&i.alvo, guarda(i)).map(|_| ())) { limpa(); return Err(format!("{}: {e}; nada foi trocado", i.nome)) } }
@@ -52,7 +62,7 @@ fn largada(ant: &Path, s: &str, v: &str) -> bool { let Ok(d) = std::fs::read(ant
     d.windows(m.len()).enumerate().filter(|x| x.1 == m).any(|(i, _)| { let r = &d[i + m.len()..]; let r = &r[..r.len().min(24)]; r.iter().position(|b| *b == b';').and_then(|f| std::str::from_utf8(&r[..f]).ok()).is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit()) && num(t) >= num(v)) }) }
 
 #[derive(Debug, PartialEq)] enum Fim { Igual, Aberto, Largada, Desligada, Trocado }
-fn fazer(v: &str, sozinho: bool) -> R<Fim> { let b = base(); let eu = std::env::current_exe().map_err(|e| e.to_string())?; let u = format!("https://github.com/{REPO}/releases/download/{v}"); let somas = String::from_utf8_lossy(&curl(&["-m", "60", &format!("{u}/SHA256SUMS")])?).into_owned(); let l = itens(&somas, &eu, imagem(&eu))?;
+fn fazer(v: &str, sozinho: bool) -> R<Fim> { let b = base(); let eu = std::env::current_exe().map_err(|e| e.to_string())?; let u = format!("https://github.com/{REPO}/releases/download/{v}"); let somas = curl(&["-m", "60", &format!("{u}/SHA256SUMS")])?; let ass = if DONO.is_empty() { None } else { curl(&["-m", "60", &format!("{u}/SHA256SUMS.sig")]).ok() }; assinada(DONO, &somas, ass.as_deref(), EXIGE)?; let somas = String::from_utf8_lossy(&somas).into_owned(); let l = itens(&somas, &eu, imagem(&eu))?;
     let Some(m) = l.last() else { return Ok(Fim::Igual) }; if sozinho && largada(&ao_lado(&m.alvo, ".anterior"), &m.soma, v) { return Ok(Fim::Largada) }
     // sem limite de tempo total: só desiste se a conexão parar
     for i in &l { preparar(i, &|n, p| curl(&["--speed-limit", "1000", "--speed-time", "30", "-o", &p.to_string_lossy(), &format!("{u}/{n}")]).map(|_| ()))? }
@@ -60,7 +70,7 @@ fn fazer(v: &str, sozinho: bool) -> R<Fim> { let b = base(); let eu = std::env::
 /// procurar_atualizacao em ajustes.conf: 1 (padrão) atualiza sozinho, "avisar" espera um clique, 0 nem procura.
 fn automatica(b: &Path) -> bool { let t = std::fs::read_to_string(b.join("ajustes.conf")).unwrap_or_default(); t.lines().filter_map(|l| l.split_once('=')).filter(|x| x.0.trim() == "procurar_atualizacao").all(|x| matches!(x.1.trim(), "" | "1")) }
 /// Com um clique.
-pub fn atualizar() -> R<String> { if Path::new("/.flatpak-info").exists() { return Err("no Flatpak a atualização é feita por ele: flatpak update".into()) } let Some(_t) = travar(&base(), "atualizando", SO_EU, 0) else { return Err("já há uma atualização em andamento".into()) };
+pub fn atualizar() -> R<String> { if Path::new("/.flatpak-info").exists() { return Err("no Flatpak, baixe o camada-android.flatpak novo na página de versões e abra: ele instala por cima.".into()) } let Some(_t) = travar(&base(), "atualizando", SO_EU, 0) else { return Err("já há uma atualização em andamento".into()) };
     let Some(v) = nova()? else { return Ok(format!("{} (já é a mais recente)", versao())) }; match fazer(&v, false)? { Fim::Aberto => Err(format!("feche o Roblox e tente de novo: a {v} já está baixada")), _ => Ok(v) } }
 /// Sem ninguém pedir. Vazio: nada a fazer. "trocado V": feito. "espera V": baixada, falta fechar o Roblox. Só "V": há versão nova, mas a troca fica para o clique (é também o que os motores antigos respondem).
 pub fn sozinho() -> R<String> { let Some(v) = nova()? else { return Ok(String::new()) }; let eu = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -74,6 +84,9 @@ pub fn sozinho() -> R<String> { let Some(v) = nova()? else { return Ok(String::n
     fn s(t: &str) -> String { crate::pacote::soma(t.as_bytes()).unwrap() }
     const BOM: &str = "#!/bin/sh\nexit 0\n# novo"; const RUIM: &str = "#!/bin/sh\nexit 1\n";
     fn dois(d: &Path) -> (PathBuf, PathBuf) { let (m, l) = (d.join("camada-android"), d.join("camada-launcher")); write(&m, "motor velho").unwrap(); write(&l, "launcher velho").unwrap(); (m, l) }
+    /// Certificado e assinatura de uma chave descartável, só deste teste.
+    #[test] fn assinatura_das_somas() { let h = |t: &str| (0..t.len() / 2).map(|i| u8::from_str_radix(&t[i * 2..i * 2 + 2], 16).unwrap()).collect::<Vec<u8>>(); let (c, s) = (h("30820303308201eba00302010202143d5cf34d4f05de12238d93ac6c45d27452a0befc300d06092a864886f70d01010b05003010310e300c06035504030c0574657374653020170d3236313232373231333232325a180f32313236313230333231333232325a3010310e300c06035504030c05746573746530820122300d06092a864886f70d01010105000382010f003082010a0282010100ef755c45c6c695fb583e04ccf57778d588140d68cf460f357d678b5ab4896c4a033e735269c28ffb61528b6ea6e09becc71b9d61e1ee3922702f646fad7ba30a37bd626a9de1cea561be2dce054fbef463d8ae28853db2203c2bad85c76a523def8234d1cf5167c90f025a145e8d415920c74011afeb4ff763328c629495fa5951018b1b7e1024f505c5b7118dddf20d15b9242addc19f1de0e6d5cac200fb75b0f9ccea11fec6e68a8ed26cf054165cc5ef0a7dfbee1350260baaf036b5a9c6fc5e4f603f0bfd33e0e9b4a5d0eb2eba33ad41de6fa41d09bd054ca43013f63f8224ba00ce00f0d90595bcfceac5570ab09c4a4edb559416fd1be6699b2a2b210203010001a3533051301d0603551d0e04160414a4bd58a8989cc6694d30ff974c64c719a6de3403301f0603551d23041830168014a4bd58a8989cc6694d30ff974c64c719a6de3403300f0603551d130101ff040530030101ff300d06092a864886f70d01010b0500038201010086b042ac5e3eba8d61c19bd43afb762eb912e675f801c84c0196fe36f1efc59d91a7ae43b1503319c89f007cf38e5b30c55c77259f8ce05b5293d167f55dfefc591854cc7c5eb2421f7a9bd080eea44ffa4d61d592dfe724d85c5ce38ed94d40a8b6691958bec2863dbeddbc2c64917aa147212988b6ce9014bf9cdca0a25e43f019ed7d08312180c0f726d95979d16a3bfaeb0c9a3f290c05550c660aaa74761f5075ca711be459afe00a10c04ad11d83b686dee499b1a587bf4555ca7cfad1df3b38c0961ecd3cf3f77bc73d957408176b5059434b65be81261b0ba73c63e0dc88f6d7c96343333275b70ea39734b7091c326552ba800c64ffeb01e16bb9e9"), h("95263e478f53afa547d754dbeb596e1999eee5d3be90bf7f6d75c7ec4821ffe61e1e9095570dacf6cb8e49a3389a91a6dfc816678eec2d910d8e427365c3b40e04a71de7a227d9a3fcb930a82fb023f7e9a5589f52431fd814b13ab2f9b5784551125c54da06a9ce72da7d55e5d910469456c36dd0e846a68a6212e0e209c8168459a049df26bea4f7ed17e8f82d5ab678401aabe4b6b786bd42efd3f067a71812f2e993bfc5480f059966902bb06d910416e640ab1b0027310685a3d3424c1e23bf29acc9c2dc117ebcee2a5caf888e98792278a073e385af04668d8afaf6ab4da6ae0a3b141ac202e25c1e2d155e5bd1cba376ece8077a5516958f7d30c73c")); let t = b"abc  camada-android\n";
+        assert!(assinada(&c, t, Some(&s), true).is_ok()); assert!(assinada(&c, b"abd  camada-android\n", Some(&s), false).unwrap_err().contains("não confere")); assert!(assinada(&c, t, Some(b"x"), false).is_err()); assert!(assinada(&c, t, None, true).is_err() && assinada(&c, t, None, false).is_ok() && assinada(b"", t, None, true).is_ok()); assert!(!EXIGE || !DONO.is_empty()); }
     #[test] fn somas_e_versoes() { let h = "a".repeat(64); assert_eq!(soma(&format!("{h}  camada-android\n{}  outro", "b".repeat(64)), "camada-android").unwrap(), h); assert!(soma("abc  camada-android", "camada-android").is_none()); assert!(num("v0.10.0") > num("0.9.9")); assert_eq!(versao(), env!("CARGO_PKG_VERSION")); }
     #[test] fn troca_e_reaproveita() { let d = pasta("troca"); let (m, l) = dois(&d); let somas = format!("{}  camada-android\n{}  camada-launcher\n", s(BOM), s(BOM)); let v = itens(&somas, &m, None).unwrap(); assert_eq!(v.iter().map(|i| i.nome).collect::<Vec<_>>(), ["camada-launcher", "camada-android"]);
         let vezes = std::cell::Cell::new(0); let baixa = |_: &str, p: &Path| { vezes.set(vezes.get() + 1); write(p, BOM).map_err(|e| e.to_string()) }; for _ in 0..2 { for i in &v { preparar(i, &baixa).unwrap() } } assert_eq!(vezes.get(), 2);
