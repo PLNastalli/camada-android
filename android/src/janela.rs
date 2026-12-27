@@ -8,7 +8,7 @@ macro_rules! x { ($($n:ident($($a:ty),*) -> $r:ty;)*) => {
         Some(X { $($n: { let p = dlsym(h, concat!(stringify!($n), "\0").as_ptr() as S); if p.is_null() { return None } std::mem::transmute(p) },)* }) } } }
 x! { XInitThreads() -> c_int; XSetErrorHandler(P) -> P; XOpenDisplay(S) -> D; XDefaultRootWindow(D) -> W; XDefineCursor(D, W, c_long) -> c_int; XUndefineCursor(D, W) -> c_int; XCreateSimpleWindow(D, W, c_int, c_int, u32, u32, u32, c_long, c_long) -> W;
     XStoreName(D, W, S) -> c_int; XSetClassHint(D, W, *mut [S; 2]) -> c_int; XSelectInput(D, W, c_long) -> c_int; XMapWindow(D, W) -> c_int; XFlush(D) -> c_int; XPending(D) -> c_int; XNextEvent(D, *mut [i64; 24]) -> c_int;
-    XInternAtom(D, S, c_int) -> c_long; XSetWMProtocols(D, W, *mut c_long, c_int) -> c_int; XLookupString(*mut [i64; 24], *mut u8, c_int, *mut c_long, P) -> c_int;
+    XInternAtom(D, S, c_int) -> c_long; XSetWMProtocols(D, W, *mut c_long, c_int) -> c_int; XLookupString(*mut [i64; 24], *mut u8, c_int, *mut c_long, P) -> c_int; XkbKeycodeToKeysym(D, u8, c_int, c_int) -> c_long;
     XWarpPointer(D, W, W, c_int, c_int, u32, u32, c_int, c_int) -> c_int; XGrabPointer(D, W, c_int, u32, c_int, c_int, W, c_long, c_long) -> c_int; XUngrabPointer(D, c_long) -> c_int;
     XDestroyWindow(D, W) -> c_int; XGetImage(D, W, c_int, c_int, u32, u32, c_long, c_int) -> P; XGetPixel(P, c_int, c_int) -> c_long; XDestroyImage(P) -> c_int; XDefaultVisual(D, c_int) -> P; XDefaultScreen(D) -> c_int;
     XkbSetDetectableAutoRepeat(D, c_int, P) -> c_int; XCreateBitmapFromData(D, W, *const u8, u32, u32) -> c_long; XCreatePixmapCursor(D, c_long, c_long, *mut [u64; 3], *mut [u64; 3], u32, u32) -> c_long; }
@@ -23,7 +23,8 @@ pub fn dpy() -> P { DPY.load(SeqCst) as P }
 pub fn wayland() -> Option<(P, usize)> { wl::tela() }
 fn wid() -> W { WIN.xid.load(SeqCst) as W }
 #[derive(Debug, Clone, PartialEq)]
-pub enum Ev { Size(i32, i32), Key { down: bool, sym: u32, scan: i32, state: u32, rep: bool, text: String }, Button { down: bool, b: u32, x: i32, y: i32 }, Move(i32, i32), Rel(f32, f32), /* id, x, y, 0 começo 1 movimento 2 fim */ Toque(i32, f32, f32, i32), Focus(bool), Close }
+/// Em Key, `sym` é o símbolo digitado e `base` o da mesma tecla sem Shift nem AltGr. Solta: o teclado ou o mouse sumiu com algo apertado.
+pub enum Ev { Size(i32, i32), Key { down: bool, sym: u32, base: u32, scan: i32, state: u32, rep: bool, text: String }, Button { down: bool, b: u32, x: i32, y: i32 }, Move(i32, i32), Rel(f32, f32), /* id, x, y, 0 começo 1 movimento 2 fim */ Toque(i32, f32, f32, i32), Focus(bool), Solta, Close }
 
 /// Sem isto, qualquer erro do X11 (ex.: ler pixel de janela fora da tela) encerraria o jogo.
 unsafe extern "C" fn erro_x(_: D, e: *const u8) -> c_int { eprintln!("[janela] erro X11 ignorado: código {} pedido {}", *e.add(32), *e.add(33)); 0 }
@@ -139,10 +140,11 @@ pub unsafe fn eventos() -> Vec<Ev> {
         match i(0) {
             t @ (2 | 3) => { let (scan, state) = (i(84), i(80) as u32); let mut b = [0u8; 32]; let mut sym = 0; let mut e2 = e;
                 let n = (x.XLookupString)(&mut e2, b.as_mut_ptr(), 32, &mut sym, std::ptr::null_mut()).clamp(0, 32) as usize;
-                // XLookupString devolve Latin-1
-                let text: String = if t == 2 { b[..n].iter().map(|c| *c as char).filter(|c| !c.is_control()).collect() } else { String::new() };
+                let base = match (x.XkbKeycodeToKeysym)(dpy(), scan as u8, (state >> 13 & 3) as c_int, 0) { 0 => sym, k => k } as u32;
+                // XLookupString devolve Latin-1 e não junta acentos: serve só quando falta o libxkbcommon
+                let text: String = if t == 2 && state & 4 == 0 { if let Some(t) = wl::escrever(sym as u32) { t } else { b[..n].iter().map(|c| *c as char).filter(|c| !c.is_control()).collect() } } else { String::new() };
                 let k = (scan & 255) as usize; let rep = t == 2 && HELD[k]; HELD[k] = t == 2;
-                v.push(Ev::Key { down: t == 2, sym: sym as u32, scan: scan - 8, state, rep, text }) }
+                v.push(Ev::Key { down: t == 2, sym: sym as u32, base, scan: scan - 8, state, rep, text }) }
             t @ (4 | 5) => v.push(Ev::Button { down: t == 4, b: i(84) as u32, x: i(64), y: i(68) }),
             6 => { if let Some(Ev::Move(a, b)) = v.last_mut() { *a = i(64); *b = i(68) } else { v.push(Ev::Move(i(64), i(68))) } }
             35 => if let Some(Some(xi)) = XI.get() { if i(32) == xi.op && (xi.pega)(dpy(), e.as_mut_ptr()) != 0 { if *(e.as_ptr() as *const i32).byte_add(36) == 17 {

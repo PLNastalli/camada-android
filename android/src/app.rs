@@ -103,7 +103,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
     println!("[6] superfície entregue ao motor ({w}x{hh})");
     if crate::ajustes::ligado("CAMADA_TELA_CHEIA", false) { janela::tela_cheia() } let (mut alt, mut shift) = (false, false); let mut ensaio = std::env::args().any(|a| a == "--testar-captura") as u8; crate::plugins::avisar("sessao", "{\"evento\":\"sessao\",\"estado\":\"abriu\"}");
     use std::io::Write; let _ = std::io::stdout().flush();
-    let t0 = std::time::Instant::now(); let (mut mx, mut my) = (0f32, 0f32); let mut salvo = t0; let mut pintado = t0; let mut troca = Troca::default(); let mut caixa: Option<(i64, String, bool, janela::Caixa)> = None; let mut preso: Option<(c_int, c_int, bool)> = None; let mut direito: Option<(c_int, c_int)> = None; let mut caixa_velha = false;
+    let t0 = std::time::Instant::now(); let (mut mx, mut my) = (0f32, 0f32); let mut salvo = t0; let mut pintado = t0; let mut troca = Troca::default(); let mut caixa: Option<(i64, String, bool, janela::Caixa)> = None; let mut preso: Option<(c_int, c_int, bool)> = None; let mut direito: Option<(c_int, c_int)> = None; let mut caixa_velha = false; let mut apertado = Apertado::default();
     let f = |m: &str| nat(m).unwrap_or(0);
     let key = f(&format!("{GL}.nativePassKeyEvent")); let mv = f(&format!("{IN}.nativePassMouseMove")); let bt = f(&format!("{IN}.nativePassMouseButton")); let wh = f(&format!("{IN}.nativePassMouseWheel")); let lk = f(&format!("{IN}.nativeGetMainWindowIsMouseLockedCenter"));
     let (e, cg, ci) = (jni::env(), class(GL), class(IN)); let mut pronto = false;
@@ -169,10 +169,14 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
         if let Some((_, b, _, c)) = &mut caixa { if caixa_velha || pintado.elapsed().as_millis() >= 250 { let n = n!(&format!("{GL}.nativeGetTextBoxInfo"), cg; ; R).and_then(crate::java::caixa); if let Some(n) = n.filter(|n| n != c && { let (w, h) = android::size(); n.cabe(w, h) }) { janela::editar(None, ""); janela::editar(Some(&n), b); *c = n } } } caixa_velha = false;
         if let Some((_, b, _, c)) = &caixa { if pintado.elapsed().as_millis() >= 250 { pintado = std::time::Instant::now(); janela::editar(Some(c), b) } }
         let z = janela::escala(); for ev in janela::eventos() {
+            // sem o foco, o aviso de soltar vai para outra janela: o motor continuaria andando ou girando a câmera
+            macro_rules! soltar { () => {{ direito = None; for (scan, k) in std::mem::take(&mut apertado.teclas) { let f: unsafe extern "C" fn(P, R, u8, c_int, c_int, u8) = std::mem::transmute(key); f(e, cg, 0, scan, k, 0) }
+                for b in std::mem::take(&mut apertado.botoes) { let f: unsafe extern "C" fn(P, R, f32, f32, u8, c_int) = std::mem::transmute(bt); f(e, ci, mx, my, 0, b) } }} }
             match ev {
                 Ev::Close => { encerrar(act, h, &d.files); web::fechar(); web::salvar(); println!("[7] janela fechada"); return }
                 Ev::Size(..) => troca.mudou(std::time::Instant::now()),
-                Ev::Focus(on) => { foco = on; (alt, shift) = (false, false); crate::jogo::FOCO.store(on, std::sync::atomic::Ordering::SeqCst); n!(&ga("onWindowFocusChangedNative"), act; h => i64, on as u8 => u8; ()); }
+                Ev::Focus(on) => { foco = on; (alt, shift) = (false, false); if !on { soltar!() } crate::jogo::FOCO.store(on, std::sync::atomic::Ordering::SeqCst); n!(&ga("onWindowFocusChangedNative"), act; h => i64, on as u8 => u8; ()); }
+                Ev::Solta => soltar!(),
                 _ if !pronto => {}
                 Ev::Move(x, y) => { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); let (x, y) = (x as f32 / z, y as f32 / z);
                     if let Some((ax, ay, centro)) = preso { let (cx, cy) = (ax as f32 / z, ay as f32 / z); if (x, y) != (cx, cy) { if !janela::bruto() { (mx, my) = anda((mx, my), (cx, cy), (x - cx, y - cy), centro, z); f(e, ci, mx, my, x - cx, y - cy) } janela::levar(ax, ay); } }
@@ -186,17 +190,20 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
                         // girando a câmera: sem segurar o ponteiro, ele saía da janela e a câmera parava na borda
                         if b == 3 { direito = down.then_some((x as c_int, y as c_int)) }
                         let (bx, by) = if preso.is_some_and(|p| !p.2) { (mx, my) } else { (x as f32 / z, y as f32 / z) };
-                        let f: unsafe extern "C" fn(P, R, f32, f32, u8, c_int) = std::mem::transmute(bt); f(e, ci, bx, by, down as u8, [0, 3, 1][b as usize - 1]) }
+                        let f: unsafe extern "C" fn(P, R, f32, f32, u8, c_int) = std::mem::transmute(bt); let b = [0, 3, 1][b as usize - 1]; if apertado.botao(b, down) { f(e, ci, bx, by, down as u8, b) } }
                     _ => {} },
+                // solta com o código com que apertou, mesmo que o Shift tenha mudado ou uma caixa de texto tenha aberto no meio
+                Ev::Key { down: false, base, scan, .. } => { match base { 0xffe9 => alt = false, 0xffe1 | 0xffe2 => shift = false, _ => {} }
+                    if let Some(k) = apertado.solta(scan) { let f: unsafe extern "C" fn(P, R, u8, c_int, c_int, u8) = std::mem::transmute(key); f(e, cg, 0, scan, k, 0) } }
                 Ev::Key { sym: 0xffc8, down, rep, .. } => if down && !rep { janela::tela_cheia() },
                 // Alt+Enter: tela cheia; F8: medidor; F12: captura; Shift+F12: gravação
                 Ev::Key { sym: 0xff0d, down, rep, .. } if alt => if down && !rep { janela::tela_cheia() },
                 Ev::Key { sym: 0xffc5, down, rep, .. } => if down && !rep { crate::painel::alternar() },
                 Ev::Key { sym: 0xffc9, down, rep, .. } => if down && !rep { if shift { crate::captura::alternar_gravacao() } else { crate::captura::foto() } },
-                Ev::Key { down, sym, scan, rep, text, state } => {
-                    match sym { 0xffe9 => alt = down, 0xffe1 | 0xffe2 => shift = down, _ => {} }
-                    if let Some((id, buf, manual, c)) = &mut caixa { if down { if texto(*id, buf, *manual, sym, &text, state) { caixa = None; janela::editar(None, "") } else { janela::editar(Some(c), buf) } } continue }
-                    let k = tecla(sym); if k != 0 { let f: unsafe extern "C" fn(P, R, u8, c_int, c_int, u8) = std::mem::transmute(key); f(e, cg, down as u8, scan, k, rep as u8) } }
+                Ev::Key { sym, base, scan, rep, text, state, .. } => {
+                    match base { 0xffe9 => alt = true, 0xffe1 | 0xffe2 => shift = true, _ => {} }
+                    if let Some((id, buf, manual, c)) = &mut caixa { if texto(*id, buf, *manual, sym, &text, state) { caixa = None; janela::editar(None, "") } else { janela::editar(Some(c), buf) } continue }
+                    let k = codigo(base, sym, scan, shift); if k != 0 && apertado.aperta(scan, k) { let f: unsafe extern "C" fn(P, R, u8, c_int, c_int, u8) = std::mem::transmute(key); f(e, cg, 1, scan, k, rep as u8) } }
             }
         }
     }
@@ -221,12 +228,29 @@ unsafe fn texto(id: i64, b: &mut String, manual: bool, sym: u32, t: &str, state:
         _ if t.is_empty() || state & 4 != 0 => return false, _ => b.push_str(t) }
     passa(b, 0); false
 }
+/// O que o motor sabe que está apertado: teclas (código físico, KEYCODE) e botões do mouse.
+#[derive(Default)] struct Apertado { teclas: Vec<(c_int, c_int)>, botoes: Vec<c_int> }
+impl Apertado {
+    /// false: a tecla já está valendo com outro código (o layout mudou no meio de uma repetição).
+    fn aperta(&mut self, scan: c_int, k: c_int) -> bool { match self.teclas.iter().find(|t| t.0 == scan) { Some(t) => t.1 == k, None => { self.teclas.push((scan, k)); true } } }
+    fn solta(&mut self, scan: c_int) -> Option<c_int> { let i = self.teclas.iter().position(|t| t.0 == scan)?; Some(self.teclas.remove(i).1) }
+    /// false: soltar um botão que o motor já dá como solto.
+    fn botao(&mut self, b: c_int, down: bool) -> bool { let tinha = self.botoes.contains(&b); self.botoes.retain(|x| *x != b); if down { self.botoes.push(b) } down || tinha }
+}
+/// Tecla -> KeyEvent.KEYCODE_* do Android. Vale o símbolo sem Shift; onde ele não existe no Android (cirílico, ç, acentos), a posição física, como no Roblox de PC.
+/// Os números de cima vão sempre pela posição, porque no teclado francês pedem Shift. O teclado numérico também, menos com o Num Lock desligado.
+fn codigo(base: u32, sym: u32, scan: c_int, shift: bool) -> c_int {
+    let num = match scan { 55 => 155, 71..=73 => scan + 80, 74 => 156, 75..=77 => scan + 73, 78 => 157, 79..=81 => scan + 66, 82 => 144, 83 => 158, 96 => 160, 98 => 154, 117 => 161, 121 => 159, _ => 0 };
+    if num != 0 { return if (0xff95..=0xff9f).contains(&sym) && !shift { [122, 21, 19, 22, 20, 92, 93, 123, 149, 124, 112][sym as usize - 0xff95] } else { num } }
+    match scan { 2..=10 => return scan + 6, 11 => return 7, _ => {} } match tecla(base) { 0 => {} k => return k }
+    match scan { 16..=25 => b"qwertyuiop"[scan as usize - 16] as c_int - 68, 30..=38 => b"asdfghjkl"[scan as usize - 30] as c_int - 68, 44..=50 => b"zxcvbnm"[scan as usize - 44] as c_int - 68,
+        12 => 69, 13 => 70, 26 => 71, 27 => 72, 39 => 74, 40 => 75, 41 => 68, 43 | 86 => 73, 51 => 55, 52 => 56, 53 | 89 => 76, _ => 0 } }
 /// Keysym do X11 -> KeyEvent.KEYCODE_* do Android.
 pub fn tecla(k: u32) -> c_int { match k {
     0x30..=0x39 => k as c_int - 0x30 + 7, 0x61..=0x7a => k as c_int - 0x61 + 29, 0x41..=0x5a => k as c_int - 0x41 + 29,
     0xff52 => 19, 0xff54 => 20, 0xff51 => 21, 0xff53 => 22, 0x20 => 62, 0xff0d => 66, 0xff8d => 160, 0xff08 => 67, 0xffff => 112, 0xff09 | 0xfe20 => 61, 0xff1b => 111,
     0xffe1 => 59, 0xffe2 => 60, 0xffe3 => 113, 0xffe4 => 114, 0xffe9 => 57, 0xffea | 0xfe03 => 58, 0x2c => 55, 0x2e => 56, 0x2d => 69, 0x3d => 70, 0x5b => 71, 0x5d => 72, 0x5c => 73, 0x3b => 74, 0x27 => 75, 0x2f => 76, 0x60 => 68,
-    0xff55 => 92, 0xff56 => 93, 0xff50 => 122, 0xff57 => 123, 0xffbe..=0xffc9 => k as c_int - 0xffbe + 131, _ => 0 } }
+    0xff55 => 92, 0xff56 => 93, 0xff50 => 122, 0xff57 => 123, 0xff63 => 124, 0xffe5 => 115, 0xff7f => 143, 0xff14 => 116, 0xff13 => 121, 0xffbe..=0xffc9 => k as c_int - 0xffbe + 131, _ => 0 } }
 #[cfg(test)] mod t { use super::{Passo::*, Troca}; use std::time::{Duration, Instant};
     #[test] fn troca_de_tamanho() { let t = Instant::now(); let em = |ms| t + Duration::from_millis(ms); let mut x = Troca::default(); assert_eq!(x.passo(t, true, || true), Nada);
         // Vulkan: vários tamanhos seguidos viram um aviso só, e a tela não é refeita
@@ -237,5 +261,11 @@ pub fn tecla(k: u32) -> c_int { match k {
         x.mudou(em(0)); x.passo(em(250), true, || false); x.mudou(em(1740)); assert_eq!((x.passo(em(1750), true, || true), x.passo(em(1990), true, || false)), (Nada, Avisar));
         // OpenGL: sempre refaz
         x.mudou(em(0)); assert_eq!((x.passo(em(250), false, || true), x.passo(em(260), false, || true)), (Refazer, Nada)); }
-    #[test] fn teclas() { use super::tecla; assert_eq!((tecla(0x77), tecla(0x57), tecla(0x20), tecla(0xffbe), tecla(0x31)), (51, 51, 62, 131, 8)); } }
+    #[test] fn teclas() { use super::tecla; assert_eq!((tecla(0x77), tecla(0x57), tecla(0x20), tecla(0xffbe), tecla(0x31)), (51, 51, 62, 131, 8));
+        use super::codigo as c; assert_eq!((c(0x31, 0x21, 2, true), c(0x26, 0x26, 2, false), c(0x77, 0x57, 17, true)), (8, 8, 51)); // 1 com Shift, 1 no francês, W com Shift
+        assert_eq!((c(0x6c3, 0x6c3, 17, false), c(0x6c6, 0x6e6, 30, true), c(0xe7, 0xe7, 39, false), c(0xfe53, 0xfe53, 40, false)), (51, 29, 74, 75)); // russo, ç e til
+        assert_eq!((c(0x61, 0x61, 16, false), c(0x2f, 0x2f, 89, false), c(0x2f, 0x3f, 89, true)), (29, 76, 76)); // A do francês e a barra do ABNT2
+        assert_eq!((c(0xff9c, 0xffb1, 79, false), c(0xff97, 0xff97, 72, false), c(0xff97, 0xff97, 72, true), c(0xff63, 0xff63, 110, false), c(0xffe5, 0xffe5, 58, false)), (145, 19, 152, 124, 115)); } // teclado numérico, Insert e Caps Lock
+    #[test] fn apertado() { let mut a = super::Apertado::default(); assert!(a.aperta(2, 8) && a.aperta(2, 8) && !a.aperta(2, 9)); assert_eq!((a.solta(2), a.solta(2)), (Some(8), None));
+        assert!(!a.botao(0, false) && a.botao(0, true) && a.botao(0, false) && !a.botao(0, false)); } }
 #[allow(unused)] fn _u() { let _ = java::uptime; }

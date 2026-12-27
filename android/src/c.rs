@@ -40,6 +40,9 @@ extern "C" {
     pub fn fputc(c: c_int, f: P) -> c_int;
     pub fn sendto(fd: c_int, b: P, n: usize, f: c_int, a: P, l: u32) -> isize;
     pub fn write(fd: c_int, b: *const c_void, n: usize) -> isize;
+    pub fn munmap(p: P, n: usize) -> c_int;
+    pub fn flock(fd: c_int, o: c_int) -> c_int;
+    pub fn fcntl(fd: c_int, c: c_int, ...) -> c_int;
     pub fn _exit(c: c_int) -> !;
 }
 pub type PhdrCb = unsafe extern "C" fn(*mut PhdrInfo, usize, P) -> c_int;
