@@ -1,5 +1,5 @@
 #![allow(static_mut_refs)]
-mod ajustes; mod android; mod app; mod bionic; mod c; mod captura; mod chaveiro; mod controle; mod egl; mod elf; mod fps; mod icone; mod integra; mod janela; mod java; mod jni; mod jogo; mod links; mod pacote; mod painel; mod plugins; mod quadro; mod sandbox; mod sles; mod vulkan; mod wayland; mod web;
+mod ajustes; mod android; mod app; mod atualiza; mod bionic; mod c; mod captura; mod chaveiro; mod controle; mod egl; mod elf; mod fps; mod icone; mod integra; mod janela; mod java; mod jni; mod jogo; mod links; mod pacote; mod painel; mod plugins; mod quadro; mod sandbox; mod sles; mod vulkan; mod wayland; mod web;
 pub fn verbose() -> bool { static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var_os("CAMADA_LOG").is_some()) }
 use c::*;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -59,9 +59,9 @@ fn main() {
     if args.iter().any(|a| a == "--testar-audio") { unsafe { sles::testar() } return }
     if args.iter().any(|a| a == "--ajuda" || a == "--help") { println!("uso: camada-android [opções] [biblioteca.so]\n  (sem opções)     abre o launcher\n  --jogar          abre o Roblox direto; na primeira vez, baixa o APK oficial\n  --instalar       baixa a versão mais recente\n  --apk=ARQUIVO    instala de um .apk, .xapk ou .apkm que você já tem (pode repetir para APKs divididos)\n  roblox://...     abre o link (na janela já aberta, se houver)\n  --perfil=NOME    usa outra conta, com dados separados; vários perfis podem ficar abertos ao mesmo tempo\n  --perfis         lista os perfis\n  --esquecer-sessao  sai da conta neste computador\n  --tela-cheia     abre em tela cheia (F11 ou Alt+Enter alternam)\n  --plugins        lista os plugins; --plugin-ativar=NOME e --plugin-desativar=NOME\n  --voltar-versao  volta para a versão anterior do Roblox\n  --atualizar      atualiza o próprio camada-android\n  --importar=sober|cordial  traz as preferências desses programas\n  --steam          cria um atalho na Steam\n  --atalho-do-jogo  recria o atalho escondido que dá ícone próprio à janela do jogo\n  --gpus, --monitores  lista o que pode ser escolhido nos ajustes\n  --relatorio      mostra o relatório da última falha\n  --sem-sandbox    não isola o Roblox do resto do sistema\n  --testar-sandbox confere o isolamento\n  --conferir       confere se o sistema tem as bibliotecas necessárias\n  --so-analisar    lista as funções do Android que faltam\n  --testar-audio   toca um tom de 1 s\n  --testar-microfone  grava 1 s e mostra só o volume\n  --segundos=N     fecha sozinho depois de N segundos\n\nNo jogo: F8 mostra FPS, CPU, GPU, memória e ping; F12 captura a tela; Shift+F12 grava"); return }
     let fala = |r: Result<String, String>| -> ! { match r { Ok(t) => { println!("{t}"); std::process::exit(0) } Err(e) => { eprintln!("erro: {e}"); std::process::exit(1) } } };
-    if args.iter().any(|a| a == "--versao") { println!("camada-android {}", env!("CARGO_PKG_VERSION")); return }
-    if args.iter().any(|a| a == "--ha-versao-nova") { fala(integra::nova().map(|v| v.unwrap_or_default())) }
-    if args.iter().any(|a| a == "--atualizar") { fala(integra::atualizar()) }
+    if args.iter().any(|a| a == "--versao") { println!("camada-android {}", atualiza::versao()); return }
+    if args.iter().any(|a| a == "--ha-versao-nova") { fala(if args.iter().any(|a| a == "--sozinho") { atualiza::sozinho() } else { atualiza::nova().map(|v| v.unwrap_or_default()) }) }
+    if args.iter().any(|a| a == "--atualizar") { fala(atualiza::atualizar()) }
     if args.iter().any(|a| a == "--steam") { fala(integra::steam()) }
     if args.iter().any(|a| a == "--atalho-do-jogo") { fala(integra::atalho_do_jogo(true).map(|_| "atalho da janela do jogo criado".into())) }
     if let Some(d) = args.iter().find_map(|a| a.strip_prefix("--importar=")) { fala(integra::importar(&pacote::base(), d).map(|n| format!("{n} ajustes importados"))) }
@@ -80,7 +80,7 @@ fn main() {
     let link = args.iter().find(|a| a.starts_with("roblox:") || a.starts_with("roblox-player:")); if let Some(l) = link { if links::normal(l).is_none() { eprintln!("erro: link do Roblox inválido"); std::process::exit(2) } if links::entregar(&dados, links::normal(l).as_deref()) { return } } let link = link.and_then(|l| links::normal(l));
     if !sandbox::dentro() && !args.iter().any(|a| a.starts_with("--testar-") || a == "--so-analisar" || a == "--so-carregar") && links::entregar(&dados, None) { println!("O Roblox já está aberto neste perfil. Para abrir outra conta ao mesmo tempo: camada-android --perfil=NOME"); return }
     let only = args.iter().any(|a| a == "--so-analisar");
-    if !only && !sandbox::dentro() { let _ = integra::atalho_do_jogo(false); } // o AppImage e quem atualizou pelo launcher não passam pelo instalador
+    if !only && !sandbox::dentro() { atualiza::em_uso(); let _ = integra::atalho_do_jogo(false); } // o AppImage e quem atualizou pelo launcher não passam pelo instalador
     let p = match args.iter().find(|a| !a.starts_with("--") && !a.starts_with("roblox:") && !a.starts_with("roblox-player:")) { Some(p) => p.clone(), None => match pacote::preparar() { Err(e) => { eprintln!("erro: {e}"); std::process::exit(1) }
         Ok(d) => { std::env::set_var("CAMADA_ASSETS", d.join("assets")); std::env::set_var("CAMADA_DADOS", &dados); std::env::set_var("CAMADA_VERSAO", java::versao()); d.join("libroblox.so").to_string_lossy().into_owned() } } }; let p = &p;
     if let Ok(v) = std::env::var("CAMADA_VERSAO") { let _ = java::VERSAO.set(v); }

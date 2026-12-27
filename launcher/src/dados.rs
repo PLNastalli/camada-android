@@ -21,6 +21,18 @@ pub fn pedir(args: &[&str]) -> Result<String, String> {
     if o.status.success() { Ok(t(&o.stdout)) } else { Err(t(&o.stderr).lines().last().unwrap_or("falhou").trim_start_matches("erro: ").to_string()) }
 }
 
+// ---- versão nova do camada-android
+#[derive(Clone, PartialEq, Debug)] pub enum Novidade { /// Espera um clique.
+    Saiu(String), /// Baixada; entra quando o Roblox fechar.
+    Espera(String), /// Já trocada; vale quando o launcher abrir de novo.
+    Pronta(String) }
+/// `sozinho`: o motor também baixa e troca. As duas opções vão juntas porque um motor antigo só conhece a primeira, e aí responde só a versão.
+pub fn versao_nova(sozinho: bool) -> Result<Option<Novidade>, String> { pedir(if sozinho { &["--ha-versao-nova", "--sozinho"] } else { &["--ha-versao-nova"] }).map(|t| novidade(&t)) }
+fn novidade(t: &str) -> Option<Novidade> { let t = t.lines().last()?.trim(); if t.is_empty() { return None } Some(match t.split_once(' ') { Some(("trocado", v)) => Novidade::Pronta(v.into()), Some(("espera", v)) => Novidade::Espera(v.into()), _ => Novidade::Saiu(t.into()) }) }
+/// Abre outro launcher, já da versão nova. O nome vem da pasta porque o arquivo deste processo foi trocado.
+pub fn reabrir() -> Result<(), String> { let v = |k: &str| std::env::var_os(k).map(PathBuf::from); let eu = std::env::current_exe().map_err(|e| e.to_string())?;
+    let p = v("APPIMAGE").filter(|_| v("APPDIR").is_some_and(|d| eu.starts_with(d))).unwrap_or(eu.with_file_name("camada-launcher")); Command::new(p).env_remove("XDG_ACTIVATION_TOKEN").stdin(Stdio::null()).spawn().map(|_| ()).map_err(|e| format!("Não consegui abrir o launcher novo: {e}")) }
+
 // ---- ajustes.conf
 #[derive(Clone, Default)]
 pub struct Ajustes(pub BTreeMap<String, String>);
@@ -151,6 +163,7 @@ mod t {
         assert_eq!(link("https://www.roblox.com/pt/games/123?privateServerLinkCode=ab-9").unwrap(), "roblox://experiences/start?placeId=123&linkCode=ab-9");
         assert_eq!(link("6884319169").unwrap(), "roblox://experiences/start?placeId=6884319169"); assert!(link("brookhaven").is_none()); assert!(link("https://evil.com/games/1").is_none()); assert!(link("https://www.roblox.com/games/1;x").is_none());
     }
+    #[test] fn novidades() { for (t, n) in [("", None), ("v0.4.0", Some(Novidade::Saiu("v0.4.0".into()))), ("trocado v0.4.0", Some(Novidade::Pronta("v0.4.0".into()))), ("espera v0.4.0\n", Some(Novidade::Espera("v0.4.0".into())))] { assert_eq!(novidade(t), n, "{t}") } }
     #[test] fn textos() { assert_eq!((milhar(999), milhar(1500), milhar(1_321_807)), ("999".into(), "1,5 mil".into(), "1,3 mi".into())); assert_eq!(quando(100, 100 + 86400), "ontem"); assert_eq!(duracao(9000), "2 h 30 min"); }
     #[test] fn arquivos() { let r = recentes("12 34 56\nlixo\n1 2\n"); assert_eq!((r.len(), r[0].lugar, r[0].segundos), (1, 12, 56)); let mut a = Ajustes::de("b=2\na = 1\nruim\n"); a.0.insert("c".into(), "3".into()); assert_eq!(a.texto(), "a=1\nb=2\nc=3\n"); assert!(!nome_ok("../x") && !nome_ok("principal") && nome_ok("alt-2")); }
 }

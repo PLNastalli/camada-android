@@ -11,7 +11,7 @@ BIN="$HOME/.local/bin/camada-android"; LAN="$HOME/.local/bin/camada-launcher"; D
 AJ="${AT%.desktop}-jogo.desktop"; IJ="${IC%.svg}-jogo.svg" # o próprio programa cria estes dois: dão nome e ícone à janela do jogo na barra de tarefas
 if [ "${1:-}" = --links ]; then xdg-mime default camada-android.desktop x-scheme-handler/roblox x-scheme-handler/roblox-player; echo "Pronto: os links do Roblox abrem no camada-android."; exit; fi
 if [ "${1:-}" = --voltar ]; then [ -x "$BIN.anterior" ] || { echo "Não há programa anterior guardado."; exit 1; }; mv "$BIN" "$BIN.trocando"; mv "$BIN.anterior" "$BIN"; mv "$BIN.trocando" "$BIN.anterior"; [ -x "$LAN.anterior" ] && { mv "$LAN" "$LAN.trocando"; mv "$LAN.anterior" "$LAN"; mv "$LAN.trocando" "$LAN.anterior"; }; echo "Pronto: voltou para o programa anterior."; exit; fi
-if [ "${1:-}" = --remover ]; then rm -f "$BIN" "$BIN.anterior" "$LAN" "$LAN.anterior" "$AT" "$IC" "$AJ" "$IJ" "$D/camada-android/icone-roblox.png"; echo "Removido. O Roblox baixado e a sua sessão continuam em $D/camada-android (apague essa pasta se quiser)."; exit; fi
+if [ "${1:-}" = --remover ]; then rm -f "$BIN" "$BIN".{anterior,novo,guarda} "$LAN" "$LAN".{anterior,novo,guarda} "$AT" "$IC" "$AJ" "$IJ" "$D/camada-android/icone-roblox.png"; echo "Removido. O Roblox baixado e a sua sessão continuam em $D/camada-android (apague essa pasta se quiser)."; exit; fi
 [ "$(uname -sm)" = "Linux x86_64" ] || { echo "Só funciona em Linux x86-64."; exit 1; }
 command -v curl >/dev/null || { echo "Instale o curl primeiro."; exit 1; }
 falta=(); L="$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null || true)"

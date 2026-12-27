@@ -24,7 +24,7 @@ pub fn entrar(ler: &[PathBuf], gravar: &Path, args: &[String]) {
     let Ok(eu) = std::env::current_exe() else { return }; let mut l = ler.to_vec(); l.push(eu.clone()); let a = argumentos(&l, gravar);
     crate::plugins::iniciar(&crate::pacote::base()); gamemode();
     let prova = Command::new("bwrap").args(&a).arg("/bin/true").stdout(Stdio::null()).stderr(Stdio::piped()).output();
-    let e = match prova { Err(_) => "o bwrap não está instalado (pacote bubblewrap)".to_string(), Ok(o) if !o.status.success() => format!("o bwrap falhou: {}", String::from_utf8_lossy(&o.stderr).trim()), Ok(_) => { /* depois dos plugins, para que nenhum herde a chave */ crate::chaveiro::preparar(gravar); Command::new("bwrap").args(&a).arg(&eu).args(args).exec().to_string() } };
+    let e = match prova { Err(_) => "o bwrap não está instalado (pacote bubblewrap)".to_string(), Ok(o) if !o.status.success() => format!("o bwrap falhou: {}", String::from_utf8_lossy(&o.stderr).trim()), Ok(_) => { /* depois dos plugins, para que nenhum herde a chave */ crate::chaveiro::preparar(gravar); crate::atualiza::levar_trava(); Command::new("bwrap").args(&a).arg(&eu).args(args).exec().to_string() } };
     eprintln!("AVISO: rodando SEM isolamento: {e}");
 }
 /// Feral GameMode, se instalado. O pedido vale para este processo e acaba com ele; precisa do D-Bus, então vem antes do isolamento. CAMADA_GAMEMODE=0 desliga.

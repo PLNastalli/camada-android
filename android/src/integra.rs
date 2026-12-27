@@ -1,28 +1,8 @@
-//! Coisas que o launcher (ou o terminal) pede e que não abrem o jogo: atualizar a própria camada, trazer ajustes do Sober e do Cordial e criar o atalho na Steam.
+//! Coisas que o launcher (ou o terminal) pede e que não abrem o jogo: trazer ajustes do Sober e do Cordial e criar o atalho na Steam.
 use crate::web::{json, J};
-use std::{path::{Path, PathBuf}, process::Command};
+use std::path::{Path, PathBuf};
 type R<T> = Result<T, String>;
-const REPO: &str = "PLNastalli/camada-android";
 fn casa() -> PathBuf { PathBuf::from(std::env::var_os("HOME").unwrap_or_default()) }
-fn curl(a: &[&str]) -> R<Vec<u8>> { let o = Command::new("curl").args(["-q", "-sSfL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "-m", "300"]).args(a).output().map_err(|e| format!("não consegui executar o curl: {e}"))?; if o.status.success() { Ok(o.stdout) } else { Err(format!("o download falhou: {}", String::from_utf8_lossy(&o.stderr).trim())) } }
-fn num(v: &str) -> Vec<u32> { v.trim_start_matches('v').split('.').map(|x| x.parse().unwrap_or(0)).collect() }
-/// Versão publicada mais nova que esta, se houver.
-pub fn nova() -> R<Option<String>> { let j = json(&String::from_utf8_lossy(&curl(&["-m", "15", &format!("https://api.github.com/repos/{REPO}/releases/latest")])?)); let v = j.get("tag_name").t().to_string(); if v.is_empty() || !v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') { return Err("resposta inesperada do GitHub".into()) } Ok((num(&v) > num(env!("CARGO_PKG_VERSION"))).then_some(v)) }
-/// Linha "soma  nome" do SHA256SUMS.
-fn soma(t: &str, n: &str) -> Option<String> { t.lines().find_map(|l| { let (s, r) = l.split_once(' ')?; (r.trim_start_matches([' ', '*']) == n && s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| s.to_ascii_lowercase()) }) }
-/// Baixa, confere a soma, prova que abre e só então troca. O programa anterior fica ao lado, com o final .anterior.
-pub fn atualizar() -> R<String> {
-    if Path::new("/.flatpak-info").exists() { return Err("no Flatpak a atualização é feita por ele: flatpak update".into()) }
-    let Some(v) = nova()? else { return Ok(format!("{} (já é a mais recente)", env!("CARGO_PKG_VERSION"))) }; let u = format!("https://github.com/{REPO}/releases/download/{v}"); let somas = String::from_utf8_lossy(&curl(&[&format!("{u}/SHA256SUMS")])?).into_owned();
-    if let Some(a) = std::env::var_os("APPIMAGE") { trocar(&u, &somas, "camada-android-x86_64.AppImage", Path::new(&a), "--ajuda")?; return Ok(v) }
-    let eu = std::env::current_exe().map_err(|e| e.to_string())?; let l = eu.with_file_name("camada-launcher");
-    if l.exists() && soma(&somas, "camada-launcher").is_some() { trocar(&u, &somas, "camada-launcher", &l, "--versao")?; } trocar(&u, &somas, "camada-android", &eu, "--ajuda")?; Ok(v)
-}
-fn trocar(u: &str, somas: &str, n: &str, alvo: &Path, prova: &str) -> R<()> { use std::os::unix::fs::PermissionsExt; let s = soma(somas, n).ok_or(format!("{n} não está na lista de somas"))?; let com = |f: &str| { let mut x = alvo.as_os_str().to_owned(); x.push(f); PathBuf::from(x) }; let (novo, ant) = (com(".novo"), com(".anterior"));
-    let r = (|| { curl(&["-o", &novo.to_string_lossy(), &format!("{u}/{n}")])?; let d = std::fs::read(&novo).map_err(|e| e.to_string())?; if crate::pacote::soma(&d)? != s { return Err(format!("{n}: a soma não confere; nada foi trocado")) }
-        std::fs::set_permissions(&novo, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?; if !Command::new(&novo).arg(prova).stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) { return Err(format!("{n}: a versão nova não abre neste sistema; nada foi trocado")) }
-        let _ = std::fs::remove_file(&ant); std::fs::hard_link(alvo, &ant).or_else(|_| std::fs::copy(alvo, &ant).map(|_| ())).map_err(|e| e.to_string())?; std::fs::rename(&novo, alvo).map_err(|e| e.to_string()) })(); if r.is_err() { let _ = std::fs::remove_file(&novo); } r }
-
 // ---- importar
 /// Só preferências. Contas, cookies e fflags não são trazidos.
 fn do_sober(t: &str) -> Vec<(&'static str, String)> { let j = json(&t.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n")); let mut v = vec![]; let b = |k: &str| match j.get(k) { J::B(b) => Some(*b), _ => None };
@@ -38,10 +18,13 @@ pub fn importar(base: &Path, de: &str) -> R<usize> { let h = casa(); let c = std
 fn texto_do_atalho(exe: &str, icone: &str) -> String { format!("[Desktop Entry]\nType=Application\nName=Roblox (jogo)\nComment=Janela do jogo aberta pelo camada-android, cliente não oficial\nTryExec={exe}\nExec=\"{exe}\" --jogar\nIcon={icone}\nStartupWMClass=camada-android-jogo\nCategories=Game;\nTerminal=false\nNoDisplay=true\n") }
 /// Cria ou atualiza o atalho, para o programa instalado pelo instalar.sh ou para o AppImage. O Flatpak traz o dele pronto. `sempre`: regrava mesmo igual, para a barra de tarefas reler.
 pub fn atalho_do_jogo(sempre: bool) -> R<()> { if Path::new("/.flatpak-info").exists() { return Err("o Flatpak já traz este atalho".into()) } let eu = std::env::current_exe().map_err(|e| e.to_string())?;
-    let v = |k: &str| std::env::var_os(k).map(PathBuf::from); let imagem = v("APPIMAGE").filter(|_| v("APPDIR").is_some_and(|d| eu.starts_with(d))); no_menu(&crate::pacote::base(), imagem.as_deref().unwrap_or(&eu), imagem.is_some(), sempre) }
+    let imagem = imagem(&eu); no_menu(&crate::pacote::base(), imagem.as_deref().unwrap_or(&eu), imagem.is_some(), sempre) }
+/// O AppImage de onde este programa roda. A variável APPIMAGE sozinha não basta: um terminal aberto de outro AppImage também a deixa definida.
+pub fn imagem(eu: &Path) -> Option<PathBuf> { let v = |k: &str| std::env::var_os(k).map(PathBuf::from); v("APPIMAGE").filter(|_| v("APPDIR").is_some_and(|d| eu.starts_with(d))) }
+/// Este é o programa que o instalar.sh pôs no menu? Compara as pastas de verdade: em alguns sistemas /home é um link.
+pub fn instalado(b: &Path, eu: &Path) -> bool { let real = |p: Option<&Path>| p.map(|p| std::fs::canonicalize(p).unwrap_or(p.into())); std::fs::read_to_string(b.with_file_name("applications").join("camada-android.desktop")).is_ok_and(|t| t.lines().find_map(|l| l.strip_prefix("Exec=\"")?.split('"').next()).is_some_and(|x| real(Path::new(x).parent()) == real(eu.parent()))) }
 fn no_menu(b: &Path, eu: &Path, imagem: bool, sempre: bool) -> R<()> { let d = b.with_file_name(""); let a = d.join("applications"); let exe = eu.to_string_lossy(); if exe.contains(['"', '\\', '$', '`', '%', '\n']) { return Err("o caminho do programa tem símbolos que o atalho não aceita".into()) }
-    let principal = std::fs::read_to_string(a.join("camada-android.desktop")); let pasta = format!("Exec=\"{}/", eu.parent().unwrap_or(Path::new("")).display());
-    if !match &principal { Ok(t) => !imagem && t.contains(&pasta), Err(_) => imagem } { return Err("este programa não foi instalado pelo instalar.sh".into()) }
+    if if imagem { a.join("camada-android.desktop").exists() } else { !instalado(b, eu) } { return Err("este programa não foi instalado pelo instalar.sh".into()) }
     let oficial = b.join(crate::pacote::ICONE); let icone = if oficial.exists() { oficial.to_string_lossy().into_owned() } else { "camada-android-jogo".into() }; let i = d.join("icons/hicolor/scalable/apps"); let _ = (std::fs::create_dir_all(&i), std::fs::create_dir_all(&a));
     // o ícone vem primeiro: o menu relê tudo quando o atalho muda. Gravar por cima não basta: o KDE só percebe quando a data da pasta muda, por isso a troca é por renomeação
     for (p, t) in [(i.join("camada-android-jogo.svg"), include_str!("../../empacotar/io.github.plnastalli.camada_android.jogo.svg").to_string()), (a.join("camada-android-jogo.desktop"), texto_do_atalho(&exe, &icone))] { if sempre || std::fs::read_to_string(&p).ok().as_ref() != Some(&t) { let n = p.with_extension("novo"); std::fs::write(&n, t).and_then(|_| std::fs::rename(&n, &p)).map_err(|e| format!("{}: {e}", p.display()))? } } Ok(()) }
@@ -70,5 +53,4 @@ pub fn steam() -> R<String> { let h = casa(); let aberta = std::fs::read_dir("/p
         std::fs::write(&m, "Exec=\"/x/bin/camada-launcher\" %u\n").unwrap(); no_menu(&b, eu, false, false).unwrap(); let c = crate::janela::classe(); assert!(le().contains("Exec=\"/x/bin/camada-android\" --jogar\n") && le().contains("Icon=camada-android-jogo\n") && le().contains(&format!("StartupWMClass={c}\n")) && !le().contains("MimeType")); assert_eq!(j.file_stem().unwrap().to_str(), Some(&*c)); assert!(d.join("icons/hicolor/scalable/apps/camada-android-jogo.svg").exists());
         let o = b.join(crate::pacote::ICONE); std::fs::write(&o, "").unwrap(); use std::os::unix::fs::MetadataExt; let ino = || std::fs::metadata(&j).unwrap().ino(); let i = std::fs::File::open(&j).unwrap(); let velho = ino(); no_menu(&b, eu, false, false).unwrap(); assert!(le().contains(&format!("Icon={}\n", o.display()))); assert_ne!(ino(), velho); let i2 = (i, std::fs::File::open(&j).unwrap()); let velho = ino(); no_menu(&b, eu, false, false).unwrap(); assert_eq!(ino(), velho); no_menu(&b, eu, false, true).unwrap(); assert_ne!(ino(), velho); drop(i2); std::fs::remove_file(&m).unwrap(); no_menu(&b, Path::new("/y/Meu App.AppImage"), true, false).unwrap(); assert!(le().contains("TryExec=/y/Meu App.AppImage\n")); assert!(no_menu(&b, Path::new("/y/$(x)"), true, false).is_err()); let _ = std::fs::remove_dir_all(&d); }
     #[test] fn atalho_da_steam() { assert_eq!(crc(b"123456789"), 0xcbf4_3926); let a = acrescentar(b"", "/x/camada", "").unwrap(); assert_eq!(percorrer(&a).unwrap().1, 1); let b = acrescentar(&a, "/y", "i").unwrap(); assert_eq!(percorrer(&b).unwrap().1, 2); assert_eq!(b[..a.len() - 2], a[..a.len() - 2]); assert!(acrescentar(b"lixo", "/x", "").is_none()); assert!(acrescentar(&a[..a.len() - 1], "/x", "").is_none()); }
-    #[test] fn somas_e_versoes() { let h = "a".repeat(64); assert_eq!(soma(&format!("{h}  camada-android\n{}  outro", "b".repeat(64)), "camada-android").unwrap(), h); assert!(soma("abc  camada-android", "camada-android").is_none()); assert!(num("v0.10.0") > num("0.9.9")); }
     #[test] fn importacao() { let v = do_sober("// aviso\n{\"enable_gamemode\": false, \"use_opengl\": true, \"fflags\": {\"X\": 1}, \"graphics_optimization_mode\": \"balanced\"}"); assert_eq!(v, [("gamemode", "0".into()), ("graficos", "opengl".into()), ("perfil_grafico", "equilibrado".to_string())]); assert_eq!(mesclar("a=1\ngamemode=1\n", &v[..1]), "a=1\ngamemode=0\n"); assert!(do_cordial("nada").is_empty()); } }

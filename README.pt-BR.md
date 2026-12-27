@@ -29,6 +29,7 @@ Os pacotes de cada distribuição estão no [README em inglês](README.md#instal
 - **Funciona nas telas de login, falta testar em partidas longas:** Vulkan, Wayland nativo e isolamento.
 - **Contas:** `camada-android --perfil=NOME` abre outra conta com dados separados, inclusive ao mesmo tempo.
 - **Launcher:** contas, busca de jogos, jogos recentes, perfis gráficos, placa de vídeo, monitor, plugins, atualização, importação do Sober e do Cordial e atalho na Steam, tudo sem terminal.
+- **Atualização:** ao abrir, o launcher baixa a versão publicada mais nova, confere e troca sozinho, nunca com o Roblox aberto. Nos ajustes dá para só ser avisado ou não procurar. Depois de `bash instalar.sh --voltar`, a versão que você largou não volta sozinha. O Flatpak e as cópias que não vieram do `instalar.sh` só avisam, e abrir o jogo sem o launcher não atualiza.
 - **Teclas no jogo:** F8 mostra FPS, CPU, GPU, memória e ping; F12 captura a tela; Shift+F12 grava (precisa do `ffmpeg`); F11 ou Alt+Enter alternam a tela cheia.
 - **Novo, falta testar no uso real:** voltar ao jogo quando a internet cai, menos FPS em segundo plano, sessão cifrada no chaveiro (desligada por padrão), importação e Steam.
 - **Testado só de forma simulada:** microfone, controle, mouse bruto, links `roblox://` e presença no Discord.

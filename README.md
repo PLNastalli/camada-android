@@ -110,7 +110,9 @@ Everything below can be set in the launcher, without a terminal:
 - **Security:** sandbox, and a session encrypted with a key kept in KWallet or GNOME Keyring.
 - **Tools:** update camada-android, update Roblox or go back a version, import preferences from Sober or Cordial (never accounts or fflags), add to Steam.
 
-To show game names, pictures and search results, the launcher asks Roblox's public web services, without sending your session. It also asks GitHub whether there is a new version; you can turn that off.
+To show game names, pictures and search results, the launcher asks Roblox's public web services, without sending your session. It also asks GitHub whether there is a new version.
+
+**Updates:** when the launcher opens, it downloads a newer published version in the background, checks its SHA-256 and that it runs, and swaps it in. It never swaps while Roblox is open, and a failed download changes nothing. In the settings you can choose to only be told, or not to check at all. After `bash instalar.sh --voltar`, the version you left doesn't come back by itself. The Flatpak and copies not installed by `instalar.sh` only show a notice, and starting the game without the launcher doesn't update.
 
 | Key | In the game |
 |---|---|

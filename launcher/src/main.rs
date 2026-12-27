@@ -1,7 +1,7 @@
 //! Launcher do camada-android, em Rust com GPUI.
 mod campo; mod dados;
 use campo::Campo;
-use dados::{Ajustes, Conta, Jogo};
+use dados::{Ajustes, Conta, Jogo, Novidade};
 use gpui::{canvas, div, img, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba, size, svg, transparent_black, AnyElement, App, AssetSource, Bounds, ClickEvent, Context, CursorStyle, Decorations, Div, Entity, FontWeight, HitboxBehavior, Hsla, MouseButton, ObjectFit, Pixels, Point, ResizeEdge, SharedString, Size, Stateful, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions};
 use std::{borrow::Cow, path::PathBuf, time::Duration};
 
@@ -25,7 +25,7 @@ type Plugin = (String, String, bool);
 
 struct Launcher {
     tela: Tela, aba: Aba, sobre: Sobre, ajustes: Ajustes, contas: Vec<Conta>, atual: usize, avatar: Option<PathBuf>, roblox: Option<String>, jogos: Vec<Jogo>, tem_recentes: bool, carregando: bool,
-    achados: Vec<Jogo>, buscando: bool, busca: Entity<Campo>, nova: Entity<Campo>, jogando: Vec<Jogando>, aviso: Option<SharedString>, serie: usize, gpus: Vec<(String, String)>, monitores: Vec<(String, String)>, plugins: Vec<Plugin>, atualizacao: Option<String>, sair: bool, ocupado: bool, fonte: SharedString,
+    achados: Vec<Jogo>, buscando: bool, busca: Entity<Campo>, nova: Entity<Campo>, jogando: Vec<Jogando>, aviso: Option<SharedString>, serie: usize, gpus: Vec<(String, String)>, monitores: Vec<(String, String)>, plugins: Vec<Plugin>, atualizacao: Option<Novidade>, sair: bool, ocupado: bool, fonte: SharedString,
 }
 
 const ABERTO: &str = "O Roblox já está aberto nesta conta, em outra janela. Clique em Jogar de novo para fechar e abrir outra vez.";
@@ -38,7 +38,7 @@ impl Launcher {
         let ajustes = Ajustes::ler(); let contas = dados::contas(); let ult = ajustes.valor("conta", "principal"); let atual = contas.iter().position(|c| c.perfil == ult).unwrap_or(0);
         let mut s = Launcher { tela: Tela::Inicio, aba: Aba::Geral, sobre: Sobre::Nada, ajustes, contas, atual, avatar: None, roblox: dados::roblox(), jogos: vec![], tem_recentes: false, carregando: false, achados: vec![], buscando: false, busca, nova, jogando: vec![], aviso: None, serie: 0, gpus: vec![], monitores: vec![], plugins: vec![], atualizacao: None, sair: false, ocupado: false, fonte };
         match std::env::var("CAMADA_LAUNCHER_TELA").as_deref() { Ok("graficos") => { s.tela = Tela::Ajustes; s.aba = Aba::Graficos } Ok("geral") => s.tela = Tela::Ajustes, Ok("contas") => { s.tela = Tela::Ajustes; s.aba = Aba::Contas } Ok("ferramentas") => { s.tela = Tela::Ajustes; s.aba = Aba::Ferramentas } Ok("plugins") => { s.tela = Tela::Ajustes; s.aba = Aba::Plugins } _ => {} }
-        s.carregar(cx); s.sondar(cx); if s.ajustes.valor("procurar_atualizacao", "1") == "1" { s.procurar_versao(false, cx) }
+        s.carregar(cx); s.sondar(cx); s.novidades(cx);
         cx.observe_window_activation(window, |s, w, cx| if w.is_window_active() { s.reler(cx) }).detach(); s
     }
     /// Roda `f` fora da interface e entrega o resultado a `g`.
@@ -62,8 +62,8 @@ impl Launcher {
         self.fundo(cx, move || (par(dados::pedir(&["--gpus"]).unwrap_or_default()), par(dados::pedir(&["--monitores"]).unwrap_or_default())), |s, (g, m), _| { s.gpus = g; s.monitores = m }); self.ler_plugins(cx);
     }
     fn ler_plugins(&mut self, cx: &mut Context<Self>) { self.fundo(cx, || dados::pedir(&["--plugins"]).unwrap_or_default(), |s, t, _| s.plugins = t.lines().filter_map(|l| { let (n, r) = l.split_once(": ")?; let (e, p) = r.split_once("; ")?; Some((n.into(), p.into(), e == "ativo")) }).collect()); }
-    /// Ao voltar para a janela: a conta pode ter entrado e a lista de jogos mudado.
-    fn reler(&mut self, cx: &mut Context<Self>) { let v = dados::contas(); self.roblox = dados::roblox(); if v != self.contas { let p = self.conta().perfil.clone(); self.contas = v; self.atual = self.contas.iter().position(|c| c.perfil == p).unwrap_or(0); self.carregar(cx) } cx.notify() }
+    /// Ao voltar para a janela ou fechar o jogo: a conta pode ter entrado, a lista de jogos mudado, e a versão baixada já pode entrar.
+    fn reler(&mut self, cx: &mut Context<Self>) { let v = dados::contas(); self.roblox = dados::roblox(); if matches!(self.atualizacao, Some(Novidade::Espera(_))) { self.novidades(cx) } if v != self.contas { let p = self.conta().perfil.clone(); self.contas = v; self.atual = self.contas.iter().position(|c| c.perfil == p).unwrap_or(0); self.carregar(cx) } cx.notify() }
     fn escolher(&mut self, i: usize, cx: &mut Context<Self>) { self.atual = i; self.sair = false; self.sobre = Sobre::Nada; let p = self.conta().perfil.clone(); self.mudar("conta", &p, cx); self.jogos.clear(); self.carregar(cx) }
     fn mudar(&mut self, k: &str, v: &str, cx: &mut Context<Self>) {
         // outra janela pode ter mudado o arquivo (importação): parte do que está gravado
@@ -94,8 +94,14 @@ impl Launcher {
     /// O primeiro clique pergunta; o segundo apaga a sessão guardada da conta atual.
     fn sair_da_conta(&mut self, cx: &mut Context<Self>) { if !self.sair { self.sair = true; return cx.notify() } self.sair = false; let p = self.conta().perfil.clone();
         self.fundo(cx, move || { let q = format!("--perfil={p}"); if p == "principal" { dados::pedir(&["--esquecer-sessao"]) } else { dados::pedir(&["--esquecer-sessao", &q]) } }, |s, r, cx| { s.avisar(r.unwrap_or_else(|e| e), cx); s.reler(cx) }) }
-    fn procurar_versao(&mut self, falar: bool, cx: &mut Context<Self>) { self.fundo(cx, || dados::pedir(&["--ha-versao-nova"]), move |s, r, cx| match r { Ok(v) if !v.is_empty() => { s.atualizacao = Some(v) } Ok(_) => if falar { s.avisar("Você já tem a versão mais recente.", cx) }, Err(e) => if falar { s.avisar(e, cx) } }); }
-    fn atualizar(&mut self, cx: &mut Context<Self>) { if self.ocupado { return } self.ocupado = true; cx.notify(); self.fundo(cx, || dados::pedir(&["--atualizar"]), |s, r, cx| { s.ocupado = false; match r { Ok(v) => { s.atualizacao = None; s.avisar(format!("Atualizado para {}. Feche e abra o launcher para usar a versão nova.", v.lines().last().unwrap_or("")), cx) } Err(e) => s.avisar(e, cx) } }) }
+    /// Ao abrir, conforme o ajuste: atualiza sozinho (padrão), só avisa ou nem procura. Fora da interface, e sem internet não diz nada.
+    fn novidades(&mut self, cx: &mut Context<Self>) { let sozinho = match &*self.ajustes.valor("procurar_atualizacao", "1") { "1" => true, "avisar" => false, _ => return }; self.fundo(cx, move || dados::versao_nova(sozinho), |s, r, _| if let Ok(Some(n)) = r { s.atualizacao = Some(n) }) }
+    /// O botão dos ajustes: só procura, e diz o que achou.
+    fn procurar_versao(&mut self, cx: &mut Context<Self>) { if let Some(Novidade::Pronta(v)) = &self.atualizacao { let t = format!("A versão {v} já está instalada. Feche e abra o launcher."); return self.avisar(t, cx) }
+        self.fundo(cx, || dados::versao_nova(false), |s, r, cx| match r { Ok(Some(Novidade::Saiu(v))) => { s.avisar(format!("A versão {v} saiu. Atualize na tela inicial."), cx); if s.atualizacao.is_none() { s.atualizacao = Some(Novidade::Saiu(v)) } } Ok(_) => s.avisar("Você já tem a versão mais recente.", cx), Err(e) => s.avisar(e, cx) }) }
+    /// Clique na linha da tela inicial.
+    fn atualizar(&mut self, cx: &mut Context<Self>) { match &self.atualizacao { Some(Novidade::Pronta(_)) => return match dados::reabrir() { Ok(()) => cx.quit(), Err(e) => self.avisar(e, cx) }, None => return, _ => {} }
+        if self.ocupado { return } self.ocupado = true; cx.notify(); self.fundo(cx, || dados::pedir(&["--atualizar"]), |s, r, cx| { s.ocupado = false; match r { Ok(v) => s.atualizacao = Some(Novidade::Pronta(v.lines().last().unwrap_or("").into())), Err(e) => s.avisar(e, cx) } }) }
 
     // ---- peças
     fn botao(&self, id: impl Into<SharedString>, texto: impl Into<SharedString>, forte: bool) -> Stateful<Div> {
@@ -148,7 +154,7 @@ impl Launcher {
                     .child(div().flex().gap_3().pt_5()
                         .child(self.botao("jogar", if aberto { "Aberto" } else { "Jogar" }, true).h(px(44.)).px_6().text_size(px(16.)).when(aberto, |d| d.opacity(0.6)).when(!aberto, |d| d.child(icone("jogar", 16., 0xffffff))).on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.jogar(None, cx))))
                         .child(self.botao("entrar", "Entrar em…", false).h(px(44.)).px_5().text_size(px(16.)).child(icone("elo", 17., 0xffffff)).on_click(cx.listener(|s, _: &ClickEvent, w, cx| { s.sobre = Sobre::Entrar; s.achados.clear(); let f = s.busca.read(cx).foco.clone(); f.focus(w, cx); cx.notify() }))))
-                    .when_some(self.atualizacao.clone(), |d, v| d.child(div().id("nova").mt_4().px_3().py_2().rounded(px(10.)).bg(rgb(PAINEL)).text_size(px(13.)).cursor_pointer().hover(|d| d.bg(rgb(CARTAO))).child(if self.ocupado { "Atualizando…".to_string() } else { format!("A versão {v} saiu. Clique para atualizar.") }).on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.atualizar(cx))))))
+                    .when_some(self.atualizacao.clone(), |d, v| d.child(div().id("nova").mt_4().px_3().py_2().rounded(px(10.)).bg(rgb(PAINEL)).text_size(px(13.)).cursor_pointer().hover(|d| d.bg(rgb(CARTAO))).child(match v { _ if self.ocupado => "Atualizando…".to_string(), Novidade::Saiu(v) => format!("A versão {v} saiu. Clique para atualizar."), Novidade::Espera(v) => format!("A versão {v} já foi baixada e entra quando o Roblox fechar."), Novidade::Pronta(v) => format!("Atualizado para a {v}. Clique para reabrir o launcher.") }).on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.atualizar(cx))))))
                 .child(div().relative().flex_none().size(px(lado)).child(img("logo.svg").size_full()).when_some(self.avatar.clone(), |d, p| d.child(img(p).absolute().left(px(lado * 0.17)).top(px(-lado * 0.06)).size(px(lado * 0.66)).object_fit(ObjectFit::Contain)))))
             .child(div().flex_none().flex().flex_col().rounded_b(r).bg(rgb(PAINEL)).border_t_1().border_color(rgb(0x34343a)).px(px(24.)).pt_3().pb_3().gap_1()
                 .child(div().px_2().text_size(px(16.)).font_weight(FontWeight::BOLD).child(if self.tem_recentes { "Voltar a jogar" } else { "Populares agora" }))
@@ -162,7 +168,7 @@ impl Launcher {
         let corpo = match self.aba {
             Aba::Geral => div().child(t("Jogo")).child(g(vec![self.chave("reconectar", "Voltar ao jogo quando a internet cair", "Só age se a internet deste computador caiu; expulsões não contam.", true, cx), self.chave("microfone", "Microfone no chat de voz", "", true, cx), self.chave("mouse_bruto", "Mouse sem aceleração na câmera", "", true, cx), self.chave("gamemode", "GameMode", "Usa o Feral GameMode, se estiver instalado.", true, cx)]))
                 .child(t("Segurança")).child(g(vec![self.chave("sandbox", "Isolar o Roblox do resto do sistema", "Recomendado. Usa o bubblewrap.", true, cx), self.chave("chaveiro", "Guardar a sessão cifrada no chaveiro do sistema", "Usa o KWallet ou o GNOME Keyring. O sistema pode pedir a senha do chaveiro ao abrir o jogo.", false, cx)]))
-                .child(t("Launcher")).child(g(vec![self.chave("procurar_atualizacao", "Avisar quando sair uma versão nova", "", true, cx)])),
+                .child(t("Launcher")).child(g(vec![self.opcoes("procurar_atualizacao", "Versões novas do camada-android", "Sozinho: baixa e confere ao abrir o launcher, e nunca troca com o Roblox aberto. O programa de antes fica guardado.", "1", par(&[("1", "Atualizar sozinho"), ("avisar", "Só avisar"), ("0", "Não procurar")]), cx)])),
             Aba::Graficos => { let mut gp = par(&[("auto", "Automática")]); gp.extend(self.gpus.iter().filter(|x| x.1 != "processador").map(|x| (x.0.clone(), x.0.clone()))); let mut mo = par(&[("auto", "O do sistema")]); mo.extend(self.monitores.iter().map(|x| (x.0.clone(), format!("{} ({})", x.0, x.1))));
                 div().child(t("Imagem")).child(g(vec![self.opcoes("perfil_grafico", "Perfil gráfico", "Aplica as opções de qualidade do próprio Roblox na próxima abertura.", "manual", par(&[("manual", "O do jogo"), ("desempenho", "Desempenho"), ("equilibrado", "Equilibrado"), ("qualidade", "Qualidade")]), cx), self.opcoes("graficos", "Desenhar com", "", "auto", par(&[("auto", "Vulkan"), ("opengl", "OpenGL")]), cx),
                     self.opcoes("apresentacao", "Sincronização", "Mailbox evita rasgos com pouca espera; Imediato responde mais rápido.", "auto", par(&[("auto", "Automática"), ("mailbox", "Mailbox"), ("immediate", "Imediato"), ("fifo", "VSync")]), cx), self.opcoes("gpu", "Placa de vídeo (Vulkan)", "", "auto", gp, cx)]))
@@ -178,7 +184,7 @@ impl Launcher {
                     let t = cx.background_executor().spawn(async move { dados::pedir(&[&a]) }); cx.spawn(async move |eu, cx| { let r = t.await; let _ = eu.update(cx, |s, cx| { if let Err(e) = r { s.avisar(e, cx) } s.ler_plugins(cx) }); }).detach() }))).into_any_element() }).collect()) }),
             Aba::Ferramentas => div().child(t("Trazer ajustes de outro programa")).child(g(vec![linha("Sober", "Só preferências: contas e fflags não são copiadas.").child(acao(self, "sober", "Importar").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.tarefa(&["--importar=sober"], cx)))).into_any_element(), linha("Cordial", "Só preferências.").child(acao(self, "cordial", "Importar").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.tarefa(&["--importar=cordial"], cx)))).into_any_element()]))
                 .child(t("Integrações")).child(g(vec![linha("Steam", "Cria um atalho na sua biblioteca. Feche a Steam antes.").child(acao(self, "steam", "Adicionar").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.tarefa(&["--steam"], cx)))).into_any_element()]))
-                .child(t("Versões")).child(g(vec![linha("camada-android", concat!("Versão ", env!("CARGO_PKG_VERSION"))).child(acao(self, "versao", "Procurar atualização").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.procurar_versao(true, cx)))).into_any_element(), linha("Roblox", self.roblox.clone().unwrap_or("ainda não instalado".into())).child(acao(self, "rbx", "Atualizar").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.tarefa(&["--instalar"], cx)))).child(acao(self, "rbxv", "Voltar versão").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.tarefa(&["--voltar-versao"], cx)))).into_any_element()]))
+                .child(t("Versões")).child(g(vec![linha("camada-android", concat!("Versão ", env!("CARGO_PKG_VERSION"))).child(acao(self, "versao", "Procurar atualização").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.procurar_versao(cx)))).into_any_element(), linha("Roblox", self.roblox.clone().unwrap_or("ainda não instalado".into())).child(acao(self, "rbx", "Atualizar").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.tarefa(&["--instalar"], cx)))).child(acao(self, "rbxv", "Voltar versão").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.tarefa(&["--voltar-versao"], cx)))).into_any_element()]))
                 .child(t("Pastas")).child(div().flex().gap_2().child(self.botao("pdados", "Abrir a pasta de dados", false).on_click(|_, _, cx| { let b = dados::base(); let _ = std::fs::create_dir_all(&b); cx.open_with_system(&b) })).child(self.botao("prel", "Falhas registradas", false).on_click(cx.listener(|s, _: &ClickEvent, _, cx| { let p = s.conta().pasta().join("falhas"); if p.is_dir() { cx.open_with_system(&p) } else { s.avisar("Nenhuma falha registrada nesta conta.", cx) } })))),
         };
         div().flex().flex_1().min_h_0().gap_4().px_4().pb_3()
