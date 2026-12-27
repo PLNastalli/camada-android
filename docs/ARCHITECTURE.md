@@ -6,8 +6,9 @@
 
 1. `pacote.rs` downloads the APK, checks its v2 signature against Roblox's certificate and extracts the library and assets.
 2. `sandbox.rs` restarts the program inside bubblewrap.
-3. `elf.rs` maps the library, applies relocations and resolves each imported symbol to our code or to the system's library.
-4. `app.rs` calls the native methods in the order the app's Java code does, then runs the main loop.
+3. `protecao.rs` and `prova.rs` check that nothing foreign is loaded and that the engine is the one Roblox signed.
+4. `elf.rs` maps the library, applies relocations and resolves each imported symbol to our code or to the system's library.
+5. `app.rs` calls the native methods in the order the app's Java code does, then runs the main loop.
 
 ## Modules (`android/src`)
 
@@ -15,6 +16,8 @@
 |---|---|
 | `main.rs` | options, symbol lookup, crash handler and reports |
 | `pacote.rs` | download, signature check, extraction, updates and rollback |
+| `prova.rs` | proof of the signature: checks the installed engine against Roblox's certificate at every start |
+| `protecao.rs` | protection against executors: clean environment, no outside libraries, closed process, self-test |
 | `sandbox.rs` | bubblewrap arguments and self-test |
 | `elf.rs` | ELF loader (including APS2 packed relocations) |
 | `bionic.rs` | differences between Android's libc and glibc |
@@ -45,6 +48,17 @@
 - **Shader cache:** the driver's cache is kept in `dados/cache-gpu`, so it survives the sandbox and updates.
 - **Input:** the main loop wakes up as soon as the display server sends something.
 - **Links** from the website carry a login ticket. It is discarded, and the session already open here is used.
+
+## Protection against executors
+
+The goal is that the official build runs the original Roblox and nothing else. It works in every mode, with or without the sandbox, and has no switch.
+
+- **Proof of the signature.** An APK v2 signature covers the file in pieces of 1 MiB. Installing keeps, next to the engine, the signed block, the list of piece checksums and the APK's index (about 1 MB) instead of the 240 MB APK. At every start the certificate, the signature and every piece of the engine are checked again, first before the sandbox, where a bad copy is downloaded again, and then in the game's process right before loading. The other files are checked by size and CRC-32 from the signed index: that finds changed or damaged files, but a CRC is not a cryptographic checksum. If a future APK brings the engine compressed, it is checked the same way.
+- **Environment.** Variables that make the loader, Vulkan, OpenGL, GTK or OpenSSL open code only keep what is in system folders. If something was already loaded, the program starts itself again without it. Before the engine is loaded, a library from anywhere else stops the start.
+- **Process.** The game's process is marked as not dumpable, as Android does with store apps. That fully applies without the sandbox and to programs inside it. Linux gives the user who created a sandbox more rights over what runs in it, so from outside it is only partial. Crash reports are written by the program itself and don't depend on it.
+- **Releases.** `conferir-protecao.sh` runs the finished program the way an executor would, in the build and again right before publishing. If anything gets in, there is no release.
+
+What it doesn't do: it can't stop a modified copy of this code, an administrator, or every debugging tool of the same user, it doesn't look at other programs, and it never touches Roblox's own anti-cheat.
 
 ## Tests
 

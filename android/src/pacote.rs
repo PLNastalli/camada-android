@@ -8,14 +8,14 @@ const CERT: &str = "44932ea35a17a267372d71b54d1a0cb3da0dca5113e94406ae2fe18090ba
 const API: &str = "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=com.roblox.client";
 /// Ícone oficial, tirado do APK de cada pessoa.
 pub const ICONE: &str = "icone-roblox.png";
-const LIB: &str = "lib/x86_64/libroblox.so";
+pub const LIB: &str = "lib/x86_64/libroblox.so";
 
 macro_rules! fun { ($l:expr, $n:literal, ($($t:ty),*) -> $r:ty) => {{ let p = dlsym($l, concat!($n, "\0").as_ptr() as S); if p.is_null() { return Err(format!("função ausente: {}", $n)) } std::mem::transmute::<P, unsafe extern "C" fn($($t),*) -> $r>(p) }} }
 fn lib(n: &[&std::ffi::CStr]) -> R<P> { for x in n { let l = unsafe { dlopen(x.as_ptr(), 2) }; if !l.is_null() { return Ok(l) } } Err(format!("biblioteca do sistema ausente: {}", n[0].to_string_lossy())) }
 pub fn n(d: &[u8], o: usize, t: usize) -> R<usize> { let b = o.checked_add(t).and_then(|f| d.get(o..f)).ok_or("arquivo truncado")?; Ok(b.iter().rev().fold(0usize, |a, x| a << 8 | *x as usize)) }
 pub fn parte(d: &[u8], o: usize, t: usize) -> R<&[u8]> { o.checked_add(t).and_then(|f| d.get(o..f)).ok_or("arquivo truncado".into()) }
 /// Bloco precedido do tamanho em 32 bits; devolve o bloco e o resto.
-fn bloco(d: &[u8]) -> R<(&[u8], &[u8])> { let t = n(d, 0, 4)?; Ok((parte(d, 4, t)?, &d[4 + t..])) }
+pub fn bloco(d: &[u8]) -> R<(&[u8], &[u8])> { let t = n(d, 0, 4)?; Ok((parte(d, 4, t)?, &d[4 + t..])) }
 
 // ---- criptografia (libcrypto do sistema)
 fn cripto() -> R<P> { lib(&[c"libcrypto.so.3", c"libcrypto.so.4", c"libcrypto.so.1.1"]) }
@@ -48,19 +48,26 @@ pub fn provar_cripto() -> R<()> { let c: &[u8] = include_bytes!("prova.der"); le
     let mut ruim = corpo.to_vec(); ruim[t / 2] ^= 1; if rsa(c, corpo, ass)? && !rsa(c, &ruim, ass)? { Ok(()) } else { Err("verificação de assinatura errada".into()) } }
 
 // ---- ZIP
-pub struct Item { metodo: usize, comp: usize, tam: usize, pos: usize }
-fn fim_zip(d: &[u8]) -> R<usize> { (d.len().saturating_sub(65557)..=d.len().saturating_sub(22)).rev().find(|i| d[*i..].starts_with(b"PK\x05\x06") && n(d, i + 20, 2).is_ok_and(|c| i + 22 + c == d.len())).ok_or("não é um arquivo ZIP/APK".into()) }
+pub struct Item { pub metodo: usize, comp: usize, pub tam: usize, pub pos: usize, pub crc: usize }
+pub fn fim_zip(d: &[u8]) -> R<usize> { (d.len().saturating_sub(65557)..=d.len().saturating_sub(22)).rev().find(|i| d[*i..].starts_with(b"PK\x05\x06") && n(d, i + 20, 2).is_ok_and(|c| i + 22 + c == d.len())).ok_or("não é um arquivo ZIP/APK".into()) }
 pub fn itens(d: &[u8]) -> R<BTreeMap<String, Item>> {
-    let e = fim_zip(d)?; let (q, mut p) = (n(d, e + 10, 2)?, n(d, e + 16, 4)?); let mut m = BTreeMap::new();
+    let e = fim_zip(d)?; indice_zip(d, n(d, e + 16, 4)?, n(d, e + 10, 2)?)
+}
+/// Índice do ZIP a partir da posição `p`, com `q` entradas.
+pub fn indice_zip(d: &[u8], mut p: usize, q: usize) -> R<BTreeMap<String, Item>> {
+    let mut m = BTreeMap::new();
     for _ in 0..q { if parte(d, p, 4)? != b"PK\x01\x02" { return Err("índice do ZIP corrompido".into()) }
         let nome = std::str::from_utf8(parte(d, p + 46, n(d, p + 28, 2)?)?).map_err(|_| "nome inválido no ZIP")?.to_string();
-        if m.insert(nome, Item { metodo: n(d, p + 10, 2)?, comp: n(d, p + 20, 4)?, tam: n(d, p + 24, 4)?, pos: n(d, p + 42, 4)? }).is_some() { return Err("nome repetido no ZIP".into()) }
+        if m.insert(nome, Item { metodo: n(d, p + 10, 2)?, comp: n(d, p + 20, 4)?, tam: n(d, p + 24, 4)?, pos: n(d, p + 42, 4)?, crc: n(d, p + 16, 4)? }).is_some() { return Err("nome repetido no ZIP".into()) }
         p += 46 + n(d, p + 28, 2)? + n(d, p + 30, 2)? + n(d, p + 32, 2)?; }
     Ok(m)
 }
+/// Onde começam os dados da entrada cujo cabeçalho está em `p`.
+pub fn inicio_em(d: &[u8], p: usize) -> R<usize> { if parte(d, p, 4)? != b"PK\x03\x04" { return Err("entrada do ZIP corrompida".into()) } Ok(p + 30 + n(d, p + 26, 2)? + n(d, p + 28, 2)?) }
+pub fn inicio(d: &[u8], i: &Item) -> R<usize> { let c = inicio_em(d, i.pos)?; parte(d, c, i.comp)?; Ok(c) }
+pub fn crc32(d: &[u8]) -> R<u32> { unsafe { let l = lib(&[c"libz.so.1"])?; let f = fun!(l, "crc32", (u64, *const u8, u32) -> u64); Ok(d.chunks(1 << 30).fold(0, |c, x| f(c, x.as_ptr(), x.len() as u32)) as u32) } }
 pub fn ler(d: &[u8], i: &Item) -> R<Vec<u8>> {
-    if parte(d, i.pos, 4)? != b"PK\x03\x04" { return Err("entrada do ZIP corrompida".into()) }
-    let c = parte(d, i.pos + 30 + n(d, i.pos + 26, 2)? + n(d, i.pos + 28, 2)?, i.comp)?;
+    let c = parte(d, inicio(d, i)?, i.comp)?;
     match i.metodo { 0 if i.comp == i.tam => Ok(c.to_vec()), 8 if i.tam < 1 << 30 => unsafe {
         // z_stream do zlib em x86-64: next_in, avail_in, total_in, next_out, avail_out, total_out, ... (112 bytes)
         let l = lib(&[c"libz.so.1"])?; let mut o = vec![0u8; i.tam]; let mut z = [0u64; 14]; let mut sobra = 0u8;
@@ -72,21 +79,28 @@ pub fn ler(d: &[u8], i: &Item) -> R<Vec<u8>> {
 }
 
 // ---- assinatura APK v2
-fn conferir(d: &[u8]) -> R<()> {
+/// (parte v2 do bloco de assinatura, onde o bloco começa, onde o índice começa)
+pub fn assinatura(d: &[u8]) -> R<(&[u8], usize, usize)> {
     let e = fim_zip(d)?; let cd = n(d, e + 16, 4)?; if cd < 32 || cd > e || parte(d, cd - 16, 16)? != b"APK Sig Block 42" { return Err("o APK não tem assinatura v2".into()) }
     let t = n(d, cd - 24, 8)?; let ini = cd.checked_sub(t).and_then(|x| x.checked_sub(8)).ok_or("bloco de assinatura inválido")?; if n(d, ini, 8)? != t { return Err("bloco de assinatura inválido".into()) }
     let (mut p, mut v2) = (ini + 8, None); while p < cd - 24 { let t = n(d, p, 8)?; if t < 4 { return Err("bloco de assinatura inválido".into()) } if n(d, p + 8, 4)? == 0x7109_871a { v2 = Some(parte(d, p + 12, t - 4)?) } p = p.checked_add(8 + t).ok_or("bloco de assinatura inválido")?; }
-    let (assinantes, _) = bloco(v2.ok_or("o APK não tem assinatura v2")?)?; let (a, resto) = bloco(assinantes)?; if !resto.is_empty() { return Err("mais de um assinante".into()) }
+    Ok((v2.ok_or("o APK não tem assinatura v2")?, ini, cd))
+}
+/// Confere o certificado e a assinatura, e devolve a soma do conteúdo que a Roblox assinou.
+pub fn assinado(v2: &[u8]) -> R<Vec<u8>> {
+    let (assinantes, _) = bloco(v2)?; let (a, resto) = bloco(assinantes)?; if !resto.is_empty() { return Err("mais de um assinante".into()) }
     let (dados, a) = bloco(a)?; let (asss, _) = bloco(a)?; let (digs, r) = bloco(dados)?; let (certs, _) = bloco(r)?; let (cert, _) = bloco(certs)?;
     if hex(&sha256(&[cert])?) != CERT { return Err("o APK não foi assinado pela Roblox Corporation".into()) }
     let acha = |mut l: &[u8]| -> R<Vec<u8>> { while !l.is_empty() { let (x, r) = bloco(l)?; if n(x, 0, 4)? == 0x103 { return Ok(bloco(&x[4..])?.0.to_vec()) } l = r } Err("algoritmo de assinatura não suportado".into()) };
-    let (dig, ass) = (acha(digs)?, acha(asss)?); if !rsa(cert, dados, &ass)? { return Err("assinatura inválida".into()) }
-    // o conteúdo: antes do bloco, índice e final (com a posição do índice apontando para o bloco), em pedaços de 1 MiB
-    let mut eocd = d[e..].to_vec(); eocd[16..20].copy_from_slice(&(ini as u32).to_le_bytes());
-    let ped: Vec<&[u8]> = [&d[..ini], &d[cd..e], &eocd[..]].iter().flat_map(|s| s.chunks(1 << 20)).collect(); let mut h = vec![];
-    for c in &ped { h.extend(sha256(&[&[0xa5], &(c.len() as u32).to_le_bytes(), c])?) }
-    if sha256(&[&[0x5a], &(ped.len() as u32).to_le_bytes(), &h])?[..] != dig[..] { return Err("o APK foi alterado depois de assinado".into()) } Ok(())
+    let (dig, ass) = (acha(digs)?, acha(asss)?); if rsa(cert, dados, &ass)? { Ok(dig) } else { Err("assinatura inválida".into()) }
 }
+// o conteúdo assinado: antes do bloco, índice e final (com a posição do índice apontando para o bloco), em pedaços de 1 MiB
+pub fn pedaco(partes: &[&[u8]]) -> R<[u8; 32]> { let t = (partes.iter().map(|x| x.len()).sum::<usize>() as u32).to_le_bytes(); sha256(&[&[&[0xa5][..], &t], partes].concat()) }
+pub fn pedacos(d: &[u8]) -> R<Vec<u8>> { let mut h = vec![]; for c in d.chunks(1 << 20) { h.extend(pedaco(&[c])?) } Ok(h) }
+pub fn final_assinado(d: &[u8], e: usize, ini: usize) -> Vec<u8> { let mut f = d[e..].to_vec(); f[16..20].copy_from_slice(&(ini as u32).to_le_bytes()); f }
+pub fn somas(d: &[u8], ini: usize, cd: usize) -> R<Vec<u8>> { let e = fim_zip(d)?; Ok([pedacos(&d[..ini])?, pedacos(&d[cd..e])?, pedacos(&final_assinado(d, e, ini))?].concat()) }
+pub fn junta(somas: &[u8]) -> R<[u8; 32]> { sha256(&[&[0x5a], &(somas.len() as u32 / 32).to_le_bytes(), somas]) }
+fn conferir(d: &[u8]) -> R<()> { let (v2, ini, cd) = assinatura(d)?; let dig = assinado(v2)?; if junta(&somas(d, ini, cd)?)?[..] == dig[..] { Ok(()) } else { Err("o APK foi alterado depois de assinado".into()) } }
 /// Lista de textos dos formatos binários do Android.
 pub fn textos(c: &[u8]) -> R<Vec<String>> { let mut txts = vec![]; let (q, utf8, base) = (n(c, 8, 4)?, n(c, 16, 4)? & 0x100 != 0, n(c, 20, 4)?); for i in 0..q { let mut o = base + n(c, 28 + i * 4, 4)?;
     txts.push(if utf8 { o += if n(c, o, 1)? > 127 { 2 } else { 1 }; let mut l = n(c, o, 1)?; o += 1; if l > 127 { l = (l & 127) << 8 | n(c, o, 1)?; o += 1 } String::from_utf8_lossy(parte(c, o, l)?).into_owned() }
@@ -125,10 +139,11 @@ pub fn extrair(b: &Path, arquivos: &[Vec<u8>], minima: Option<&str>) -> R<String
     if !tem { return Err("este pacote não tem a versão x86_64".into()) } if ver.is_empty() { return Err("falta o APK principal".into()) }
     if minima.is_some_and(|m| versao(&ver) < versao(m)) { return Err(format!("o servidor anunciou o Roblox {} e entregou o {ver}, mais antigo; nada foi instalado", minima.unwrap_or_default())) }
     fase("Extraindo…"); let r = b.join("roblox"); let novo = r.join(".novo"); let _ = std::fs::remove_dir_all(&novo); io(std::fs::create_dir_all(&novo), "criar pasta")?;
-    for a in &apks { for (nome, i) in itens(a)? { let dest = if nome == LIB { "libroblox.so" } else if nome.starts_with("assets/") && !nome.ends_with('/') { &nome } else { continue };
+    for a in &apks { for (nome, i) in itens(a)? { let Some(dest) = crate::prova::destino(&nome) else { continue };
         if nome.contains('\\') || nome.contains('\0') || nome.split('/').any(|p| matches!(p, "" | "." | "..")) { return Err(format!("nome suspeito no APK: {nome}")) }
         let p = novo.join(dest); io(std::fs::create_dir_all(p.parent().unwrap()), "criar pasta")?; io(std::fs::write(&p, ler(a, &i)?), "gravar")?; } }
     if !novo.join("assets/content").is_dir() { return Err("falta o APK principal (recursos do jogo)".into()) }
+    crate::prova::gravar(&novo, &apks.iter().map(|a| &a[..]).collect::<Vec<_>>())?; crate::prova::tudo(&novo)?;
     // grava de verdade no disco antes de apontar para lá: uma queda de energia deixaria arquivos vazios
     if let Ok(f) = std::fs::File::open(&novo) { unsafe { crate::c::syncfs(std::os::fd::AsRawFd::as_raw_fd(&f)); } }
     let anterior = atual(b); let dest = r.join(&ver); if dest.exists() { io(renovar(&novo, &dest), "instalar")?; let _ = std::fs::remove_dir_all(&novo); } else { io(std::fs::rename(&novo, &dest), "instalar")? }
@@ -162,7 +177,7 @@ fn consultar(seg: &str) -> R<(String, String)> {
 }
 fn baixar(b: &Path) -> R<String> {
     fase("Procurando a versão mais recente do Roblox…"); let (v, u) = consultar("30")?; // quem instalou antes da 0.3.9 ainda não tem o ícone oficial, e o APK não fica guardado
-    let falta = !b.join(ICONE).exists() && !Path::new("/.flatpak-info").exists() && atual(b).is_some_and(|a| a == v); if !falta && atual(b).is_some_and(|a| versao(&a) >= versao(&v)) { return Ok(format!("{} (já é a mais recente)", atual(b).unwrap())) }
+    let falta = !b.join(ICONE).exists() && !Path::new("/.flatpak-info").exists() && atual(b).is_some_and(|a| a == v); let ruim = atual(b).is_some_and(|a| crate::prova::tudo(&b.join("roblox").join(a)).is_err()); if !falta && !ruim && atual(b).is_some_and(|a| versao(&a) >= versao(&v)) { return Ok(format!("{} (já é a mais recente)", atual(b).unwrap())) }
     let r = b.join("roblox"); io(std::fs::create_dir_all(&r), "criar pasta")?; let (arq, cab) = (r.join(".baixando"), r.join(".cabecalho")); fase(&format!("Baixando o Roblox {v}…"));
     let mut p = curl().args(["--retry", "3", "--speed-limit", "1000", "--speed-time", "60", "-D"]).arg(&cab).arg("-o").arg(&arq).arg(&u).spawn().map_err(|e| format!("não consegui executar o curl: {e}"))?; CURL.store(p.id(), SeqCst); let mut dito = 0;
     let s = loop { if let Some(s) = io(p.try_wait(), "curl")? { break s }
@@ -195,7 +210,7 @@ unsafe fn janela(fim: &'static Mutex<Option<R<String>>>) -> R<()> {
     let j = Box::leak(Box::new(Jan { gtk: g, txt, barra, fim })) as *mut Jan as P; fun!(g, "g_timeout_add", (u32, P, P) -> u32)(80, pulso as *const () as P, j); fun!(g, "gtk_main", () -> ())(); Ok(())
 }
 /// Versão instalada que não é a atual (a anterior, guardada em cada atualização).
-fn outra(b: &Path) -> Option<String> { let a = atual(b)?; let mut v: Vec<String> = std::fs::read_dir(b.join("roblox")).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|q| valida(q) && *q != a && b.join("roblox").join(q).join("libroblox.so").exists()).collect(); v.sort_by_key(|q| versao(q)); v.pop() }
+fn outra(b: &Path) -> Option<String> { let a = atual(b)?; let mut v: Vec<String> = std::fs::read_dir(b.join("roblox")).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|q| valida(q) && *q != a && b.join("roblox").join(q).join("libroblox.so").exists() && b.join("roblox").join(q).join(crate::prova::ARQ).exists()).collect(); v.sort_by_key(|q| versao(q)); v.pop() }
 /// Troca para a versão anterior e não oferece de novo a que falhou.
 pub fn voltar(b: &Path) -> R<String> { let (a, o) = (atual(b).ok_or("o Roblox não foi instalado")?, outra(b).ok_or("não há outra versão guardada")?); let r = b.join("roblox");
     io(std::fs::write(r.join("recusada"), &a), "gravar")?; io(std::fs::write(r.join("atual.novo"), &o), "gravar")?; io(std::fs::rename(r.join("atual.novo"), r.join("atual")), "gravar")?; let _ = std::fs::remove_file(r.join("tentativas")); Ok(o) }
@@ -212,7 +227,10 @@ fn vencida(idade: Option<u64>, marca: &str, atual: &str) -> bool { idade.is_none
 pub fn preparar() -> R<PathBuf> {
     let b = base(); let marca = b.join("roblox/verificado"); let filho = || { let _ = std::env::current_exe().and_then(|e| std::process::Command::new(e).arg("--instalar").status()); }; let idade = std::fs::metadata(&marca).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|t| t.as_secs());
     match atual(&b) { None => filho(), Some(a) if vencida(idade, &std::fs::read_to_string(&marca).unwrap_or_default(), &a) && std::env::var_os("CAMADA_SEM_ATUALIZAR").is_none() => { let q = consultar("6"); let _ = std::fs::write(&marca, if q.is_ok() { "" } else { "falhou" }); if let Ok((v, _)) = q { if versao(&v) > versao(&a) && !recusada(&b, &v) { filho() } } } _ => {} }
-    vigiar(&b, &dados()); let v = atual(&b).ok_or("o Roblox não foi instalado")?; let _ = crate::java::VERSAO.set(v.clone()); Ok(b.join("roblox").join(v))
+    vigiar(&b, &dados()); let pasta = || atual(&b).map(|v| b.join("roblox").join(v)).ok_or("o Roblox não foi instalado".to_string());
+    // arquivos trocados ou estragados, ou instalados antes de existir a prova: baixa de novo, uma vez
+    if let Err(e) = crate::prova::tudo(&pasta()?) { println!("[pacote] {e}; instalando de novo"); filho(); crate::prova::tudo(&pasta()?).map_err(|e| format!("{e}. Confira a internet e abra de novo, ou instale com --apk=ARQUIVO"))? }
+    let v = atual(&b).ok_or("o Roblox não foi instalado")?; let _ = crate::java::VERSAO.set(v.clone()); Ok(b.join("roblox").join(v))
 }
 
 #[cfg(test)] mod t { use super::*;
@@ -224,10 +242,10 @@ pub fn preparar() -> R<PathBuf> {
         for k in 0..z.len() { let _ = itens(&z[..k]).map(|_| ()); let _ = conferir(&z[..k]); let _ = manifesto(&z[k..]); } assert!(itens(&zip(&[("a", b""), ("a", b"")])).is_err());
         let d = std::env::temp_dir().join(format!("camada-teste-{}", std::process::id())); assert!(extrair(&d, &[z], None).is_err()); assert!(extrair(&d, &[zip(&[("x", b"")])], None).is_err()); assert!(!d.exists()); }
     #[test] fn sha_e_versoes() { assert_eq!(hex(&sha256(&[b"a", b"bc"]).unwrap()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"); assert!(versao("2.750.1") > versao("2.749.1427") && versao("2.1000") > versao("2.999")); for v in ["", "..", "2..1", "../x", "2.a"] { assert!(!valida(v), "{v}") } }
-    #[test] fn volta_de_versao() { let b = std::env::temp_dir().join(format!("camada-volta-{}", std::process::id())); let r = b.join("roblox"); for v in ["2.10.1", "2.9.1"] { std::fs::create_dir_all(r.join(v).join("assets/content")).unwrap(); std::fs::write(r.join(v).join("libroblox.so"), "").unwrap(); } std::fs::write(r.join("atual"), "2.10.1").unwrap();
+    #[test] fn volta_de_versao() { let b = std::env::temp_dir().join(format!("camada-volta-{}", std::process::id())); let r = b.join("roblox"); for v in ["2.10.1", "2.9.1"] { std::fs::create_dir_all(r.join(v).join("assets/content")).unwrap(); for f in ["libroblox.so", crate::prova::ARQ] { std::fs::write(r.join(v).join(f), "").unwrap(); } } std::fs::write(r.join("atual"), "2.10.1").unwrap();
         vigiar(&b, &b); vigiar(&b, &b); assert_eq!(atual(&b).unwrap(), "2.10.1"); std::fs::write(b.join("versao-boa"), "2.10.1").unwrap(); vigiar(&b, &b); std::fs::remove_file(b.join("versao-boa")).unwrap(); std::fs::remove_file(r.join("boa")).unwrap(); vigiar(&b, &b); vigiar(&b, &b); assert_eq!(atual(&b).unwrap(), "2.10.1"); vigiar(&b, &b);
         assert_eq!(atual(&b).unwrap(), "2.9.1"); assert!(recusada(&b, "2.10.1") && !recusada(&b, "2.11.1")); for _ in 0..4 { vigiar(&b, &b) } assert_eq!(atual(&b).unwrap(), "2.9.1"); assert_eq!(voltar(&b).unwrap(), "2.10.1"); std::fs::remove_dir_all(&b).unwrap(); }
-    #[test] fn fechar_cedo_nao_e_falha() { let b = std::env::temp_dir().join(format!("camada-cedo-{}", std::process::id())); let r = b.join("roblox"); for v in ["2.10.1", "2.9.1"] { std::fs::create_dir_all(r.join(v).join("assets/content")).unwrap(); std::fs::write(r.join(v).join("libroblox.so"), "").unwrap(); } std::fs::write(r.join("atual"), "2.10.1").unwrap();
+    #[test] fn fechar_cedo_nao_e_falha() { let b = std::env::temp_dir().join(format!("camada-cedo-{}", std::process::id())); let r = b.join("roblox"); for v in ["2.10.1", "2.9.1"] { std::fs::create_dir_all(r.join(v).join("assets/content")).unwrap(); for f in ["libroblox.so", crate::prova::ARQ] { std::fs::write(r.join(v).join(f), "").unwrap(); } } std::fs::write(r.join("atual"), "2.10.1").unwrap();
         for _ in 0..5 { vigiar(&b, &b); std::fs::write(b.join("fechou"), "").unwrap() } assert_eq!(atual(&b).unwrap(), "2.10.1"); assert!(!r.join("voltou").exists()); for _ in 0..3 { vigiar(&b, &b) } assert_eq!(atual(&b).unwrap(), "2.9.1"); assert_eq!(std::fs::read_to_string(r.join("voltou")).unwrap(), "2.10.1 2.9.1"); std::fs::remove_dir_all(&b).unwrap(); }
     #[test] fn reinstala_por_cima() { let d = std::env::temp_dir().join(format!("camada-renova-{}", std::process::id())); let (a, b) = (d.join("a"), d.join("b")); for p in [&a, &b] { std::fs::create_dir_all(p.join("x")).unwrap(); std::fs::write(p.join("igual"), "1").unwrap() } std::fs::write(a.join("x/novo"), "n").unwrap(); std::fs::write(a.join("muda"), "2").unwrap(); std::fs::write(b.join("muda"), "1").unwrap();
         use std::{io::Read, os::unix::fs::MetadataExt}; let ino = || std::fs::metadata(b.join("igual")).unwrap().ino(); let i = ino(); let mut aberto = std::fs::File::open(b.join("muda")).unwrap(); renovar(&a, &b).unwrap(); let le = |n: &str| std::fs::read_to_string(b.join(n)).unwrap(); assert_eq!((le("igual"), le("muda"), le("x/novo"), ino()), ("1".into(), "2".into(), "n".into(), i)); let mut t = String::new(); aberto.read_to_string(&mut t).unwrap(); assert_eq!(t, "1"); std::fs::remove_dir_all(d).unwrap(); }
