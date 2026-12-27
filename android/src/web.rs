@@ -159,7 +159,7 @@ unsafe extern "C" fn passo(d: P) -> c_int {
             "visivel" => if p.get(1) == Some(&"1") { g!(l.wk, "gtk_window_present", (P) -> ())(l.w) } else { g!(l.wk, "gtk_window_iconify", (P) -> ())(l.w) },
             "ir" => g!(l.wk, "webkit_web_view_load_uri", (P, S) -> ())(l.v, c(1).as_ptr()),
             "fechar" => fim(d, d), _ => {} } }
-    1
+    0
 }
 pub unsafe fn processo() -> ! {
     // the captcha's WebGL crashes the NVIDIA driver (division by zero in libnvidia-eglcore): this window draws through Mesa, in software. The game stays on the graphics card.
@@ -181,8 +181,9 @@ pub unsafe fn processo() -> ! {
     con(m, c"script-message-received::camada".as_ptr(), js as *const () as P, p, z, 0); g!(wk, "webkit_user_content_manager_register_script_message_handler", (P, S) -> c_int)(m, c"camada".as_ptr());
     con(v, c"decide-policy".as_ptr(), decidir as *const () as P, p, z, 0); con(v, c"web-process-terminated".as_ptr(), morreu as *const () as P, p, z, 0);
     con(w, c"destroy".as_ptr(), fim as *const () as P, p, z, 0); con(v, c"load-changed".as_ptr(), carga as *const () as P, p, z, 0); g!(wk, "gtk_container_add", (P, P) -> ())(w, v);
-    std::thread::spawn(|| { for l in std::io::stdin().lock().lines().map_while(Result::ok) { ENTRA.lock().unwrap().push(l) } ENTRA.lock().unwrap().push("fechar".into()) });
-    g!(gl, "g_timeout_add", (u32, P, P) -> u32)(30, passo as *const () as P, p); g!(wk, "gtk_main", () -> ())(); _exit(0)
+    // g_timeout_add works from any thread: GTK only wakes up when there is a message
+    let (chama, pag) = (g!(gl, "g_timeout_add", (u32, unsafe extern "C" fn(P) -> c_int, usize) -> u32), p as usize); let poe = move |l: String| { ENTRA.lock().unwrap().push(l); unsafe { chama(0, passo, pag); } };
+    std::thread::spawn(move || { for l in std::io::stdin().lock().lines().map_while(Result::ok) { poe(l) } poe("fechar".into()) }); g!(wk, "gtk_main", () -> ())(); _exit(0)
 }
 #[cfg(test)] mod t { use super::*;
     #[test] fn login_age() { for (t, x) in [("{\"userId\":1,\"isUnder13\":true}", true), ("{\"userId\":1,\"under13\":\"true\"}", true), ("{\"isUnder13\":false}", false), ("{\"userId\":1}", false)] { assert_eq!(menor_de_13(&json(t)), x, "{t}") } }

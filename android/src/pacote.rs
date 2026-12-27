@@ -83,7 +83,7 @@ pub fn ler(d: &[u8], i: &Item) -> R<Vec<u8>> {
 pub fn assinatura(d: &[u8]) -> R<(&[u8], usize, usize)> {
     let e = fim_zip(d)?; let cd = n(d, e + 16, 4)?; if cd < 32 || cd > e || parte(d, cd - 16, 16)? != b"APK Sig Block 42" { return Err("the APK has no v2 signature".into()) }
     let t = n(d, cd - 24, 8)?; let ini = cd.checked_sub(t).and_then(|x| x.checked_sub(8)).ok_or("invalid signing block")?; if n(d, ini, 8)? != t { return Err("invalid signing block".into()) }
-    let (mut p, mut v2) = (ini + 8, None); while p < cd - 24 { let t = n(d, p, 8)?; if t < 4 { return Err("invalid signing block".into()) } if n(d, p + 8, 4)? == 0x7109_871a { v2 = Some(parte(d, p + 12, t - 4)?) } p = p.checked_add(8 + t).ok_or("invalid signing block")?; }
+    let (mut p, mut v2) = (ini + 8, None); while p < cd - 24 { let t = n(d, p, 8)?; if t < 4 { return Err("invalid signing block".into()) } if n(d, p + 8, 4)? == 0x7109_871a { v2 = Some(parte(d, p + 12, t - 4)?) } p = t.checked_add(8).and_then(|t| p.checked_add(t)).ok_or("invalid signing block")?; }
     Ok((v2.ok_or("the APK has no v2 signature")?, ini, cd))
 }
 /// Checks the certificate and the signature, and returns the checksum of the content Roblox signed.
@@ -96,7 +96,10 @@ pub fn assinado(v2: &[u8]) -> R<Vec<u8>> {
 }
 // the signed content: before the block, index and end (with the index position pointing to the block), in pieces of 1 MiB
 pub fn pedaco(partes: &[&[u8]]) -> R<[u8; 32]> { let t = (partes.iter().map(|x| x.len()).sum::<usize>() as u32).to_le_bytes(); sha256(&[&[&[0xa5][..], &t], partes].concat()) }
-pub fn pedacos(d: &[u8]) -> R<Vec<u8>> { let mut h = vec![]; for c in d.chunks(1 << 20) { h.extend(pedaco(&[c])?) } Ok(h) }
+pub fn pedacos(d: &[u8]) -> R<Vec<u8>> { const M: usize = 1 << 20; let q = d.len().div_ceil(M); let faz = |d: &[u8], o: &mut [u8]| -> R<()> { for (c, h) in d.chunks(M).zip(o.chunks_mut(32)) { h.copy_from_slice(&pedaco(&[c])?) } Ok(()) }; let mut h = vec![0; q * 32];
+    // a whole APK has hundreds of pieces: a few cores share them
+    let k = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8); if q < 16 || k == 1 { faz(d, &mut h)?; return Ok(h) } let n = q.div_ceil(k);
+    std::thread::scope(|s| { let t: Vec<_> = d.chunks(n * M).zip(h.chunks_mut(n * 32)).map(|(d, o)| s.spawn(move || faz(d, o))).collect(); t.into_iter().try_for_each(|t| t.join().unwrap_or(Err("the check failed".into()))) })?; Ok(h) }
 pub fn final_assinado(d: &[u8], e: usize, ini: usize) -> Vec<u8> { let mut f = d[e..].to_vec(); f[16..20].copy_from_slice(&(ini as u32).to_le_bytes()); f }
 pub fn somas(d: &[u8], ini: usize, cd: usize) -> R<Vec<u8>> { let e = fim_zip(d)?; Ok([pedacos(&d[..ini])?, pedacos(&d[cd..e])?, pedacos(&final_assinado(d, e, ini))?].concat()) }
 pub fn junta(somas: &[u8]) -> R<[u8; 32]> { sha256(&[&[0x5a], &(somas.len() as u32 / 32).to_le_bytes(), somas]) }
@@ -111,7 +114,7 @@ fn manifesto(d: &[u8]) -> R<(String, String, u32)> {
     while p + 8 <= d.len() { let (tipo, cab, t) = (n(d, p, 2)?, n(d, p + 2, 2)?, n(d, p + 4, 4)?); let c = parte(d, p, t)?; if t < 8 { break }
         match tipo {
             1 => txts = textos(c)?,
-            0x180 => for i in 0..(t - cab) / 4 { ids.push(n(c, cab + i * 4, 4)?) },
+            0x180 => for i in 0..t.saturating_sub(cab) / 4 { ids.push(n(c, cab + i * 4, 4)?) },
             0x102 => { let (o, tam, q) = (cab + n(c, cab + 8, 2)?, n(c, cab + 10, 2)?, n(c, cab + 12, 2)?); let s = |i: usize| txts.get(i).cloned().unwrap_or_default();
                 for i in 0..q { let a = o + i * tam; let (nome, val) = (n(c, a + 4, 4)?, n(c, a + 16, 4)?); match ids.get(nome) { Some(0x0101021b) => cod = val as u32, Some(0x0101021c) => ver = s(val), _ => if s(nome) == "package" { pac = s(val) } } }
                 return Ok((pac, ver, cod)) }
@@ -126,11 +129,15 @@ fn valida(t: &str) -> bool { !t.is_empty() && t.len() < 40 && t.split('.').all(|
 pub fn atual(b: &Path) -> Option<String> { let v = std::fs::read_to_string(b.join("roblox/atual")).ok()?.trim().to_string(); (valida(&v) && b.join("roblox").join(&v).join("libroblox.so").exists() && b.join("roblox").join(&v).join("assets/content").is_dir()).then_some(v) }
 fn io<T>(r: std::io::Result<T>, q: &str) -> R<T> { r.map_err(|e| format!("{q}: {e}")) }
 
+/// Most a package can take up once unpacked, and most that is downloaded. Roblox is around 240 MB.
+const TETO: usize = 1 << 30;
 /// Checks and extracts an .apk, an .xapk/.apkm or a set of split APKs. Nothing is extracted before every signature checks out.
 /// `minima`: the version announced by the server. An old Roblox also has a valid signature.
 pub fn extrair(b: &Path, arquivos: &[Vec<u8>], minima: Option<&str>) -> R<String> {
-    fase("Checking Roblox's signature…"); let mut apks: Vec<std::borrow::Cow<[u8]>> = vec![]; let mut imagens = vec![];
+    fase("Checking Roblox's signature…"); let mut apks: Vec<std::borrow::Cow<[u8]>> = vec![]; let mut imagens = vec![]; let mut total = 0usize;
     for a in arquivos { let i = itens(a)?; if i.contains_key("AndroidManifest.xml") { apks.push(a[..].into()); continue }
+        // these signatures can only be checked after unpacking, so the sizes come first
+        total = i.iter().filter(|(k, _)| k.ends_with(".apk")).fold(total, |t, (_, x)| t.saturating_add(x.tam)); if total > TETO { return Err("the package is too large".into()) }
         for (nome, x) in i.iter().filter(|(k, _)| k.ends_with(".apk")) { let d = ler(a, x)?; let j = itens(&d)?; if j.contains_key(LIB) || j.keys().any(|k| k.starts_with("assets/content/")) { apks.push(d.into()) } else if nome.contains("dpi") { imagens.push(d) } } }
     let (mut ver, mut cod, mut tem) = (String::new(), None, false);
     for a in &apks { conferir(a)?; let i = itens(a)?; let (p, v, c) = manifesto(&ler(a, i.get("AndroidManifest.xml").ok_or("APK without a manifest")?)?)?;
@@ -162,7 +169,7 @@ fn renovar(de: &Path, para: &Path) -> std::io::Result<()> { std::fs::create_dir_
 // ---- download
 static FASE: Mutex<String> = Mutex::new(String::new()); static FEITO: AtomicU64 = AtomicU64::new(0); static TOTAL: AtomicU64 = AtomicU64::new(0); static CURL: AtomicU32 = AtomicU32::new(0);
 fn fase(t: &str) { println!("[package] {t}"); let _ = std::io::stdout().flush(); *FASE.lock().unwrap() = t.into(); }
-fn curl() -> std::process::Command { let mut c = std::process::Command::new("curl"); c.args(["-q", "-sSfL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10"]); c }
+fn curl() -> std::process::Command { let mut c = std::process::Command::new("curl"); c.args(["-q", "-sSfL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-filesize", &TETO.to_string()]); c }
 fn b64(t: &str) -> Vec<u8> { let (mut a, mut q, mut o) = (0u32, 0, vec![]); for c in t.bytes() { let v = match c { b'A'..=b'Z' => c - b'A', b'a'..=b'z' => c - b'a' + 26, b'0'..=b'9' => c - b'0' + 52, b'+' | b'-' => 62, b'/' | b'_' => 63, _ => break }; a = a << 6 | v as u32; q += 6; if q >= 8 { q -= 8; o.push((a >> q) as u8); a &= (1 << q) - 1 } } o }
 /// Addresses of APKs with x86_64 in the API's answer, from newest to oldest.
 fn ofertas(d: &[u8]) -> Vec<(String, String)> {
@@ -172,7 +179,7 @@ fn ofertas(d: &[u8]) -> Vec<(String, String)> {
     v.sort_by(|a, b| versao(&b.0).cmp(&versao(&a.0))); v
 }
 fn consultar(seg: &str) -> R<(String, String)> {
-    let o = curl().args(["-m", seg, "-H", "x-cv: 3172501", "-H", "x-sv: 29", "-H", "x-abis: x86_64", "-H", "x-gp: 1", API]).output().map_err(|e| format!("couldn't run curl: {e}"))?;
+    let o = curl().args(["--max-filesize", "16777216", "-m", seg, "-H", "x-cv: 3172501", "-H", "x-sv: 29", "-H", "x-abis: x86_64", "-H", "x-gp: 1", API]).output().map_err(|e| format!("couldn't run curl: {e}"))?;
     if !o.status.success() { return Err(format!("no answer from the download site: {}", String::from_utf8_lossy(&o.stderr).trim())) } ofertas(&o.stdout).into_iter().next().ok_or("the download site doesn't offer the x86_64 version".into())
 }
 fn baixar(b: &Path) -> R<String> {
@@ -182,7 +189,7 @@ fn baixar(b: &Path) -> R<String> {
     let mut p = curl().args(["--retry", "3", "--speed-limit", "1000", "--speed-time", "60", "-D"]).arg(&cab).arg("-o").arg(&arq).arg(&u).spawn().map_err(|e| format!("couldn't run curl: {e}"))?; CURL.store(p.id(), SeqCst); let mut dito = 0;
     let s = loop { if let Some(s) = io(p.try_wait(), "curl")? { break s }
         let t = std::fs::read_to_string(&cab).unwrap_or_default().lines().rev().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok()).unwrap_or(0); let f = std::fs::metadata(&arq).map_or(0, |m| m.len());
-        TOTAL.store(t, SeqCst); FEITO.store(f, SeqCst); if t > 0 && f * 10 / t > dito { dito = f * 10 / t; println!("[package] {}% of {} MB", f * 100 / t, t / 1_000_000) } std::thread::sleep(std::time::Duration::from_millis(150)) };
+        TOTAL.store(t, SeqCst); FEITO.store(f, SeqCst); if f > TETO as u64 { let _ = p.kill(); /* old versions of curl only look at the announced size */ } if t > 0 && f * 10 / t > dito { dito = f * 10 / t; println!("[package] {}% of {} MB", f * 100 / t, t / 1_000_000) } std::thread::sleep(std::time::Duration::from_millis(150)) };
     CURL.store(0, SeqCst); TOTAL.store(0, SeqCst); let _ = std::fs::remove_file(&cab); let d = if s.success() { io(std::fs::read(&arq), "read the download") } else { Err("the download failed; check your internet and try again".into()) };
     let _ = std::fs::remove_file(&arq); extrair(b, &[d?], Some(&v))
 }
@@ -241,6 +248,13 @@ pub fn preparar() -> R<PathBuf> {
     #[test] fn zip_and_refusals() { let z = zip(&[("a/b.txt", b"oi"), ("AndroidManifest.xml", b"x")]); let i = itens(&z).unwrap(); assert_eq!(ler(&z, &i["a/b.txt"]).unwrap(), b"oi"); assert!(conferir(&z).unwrap_err().contains("signature"));
         for k in 0..z.len() { let _ = itens(&z[..k]).map(|_| ()); let _ = conferir(&z[..k]); let _ = manifesto(&z[k..]); } assert!(itens(&zip(&[("a", b""), ("a", b"")])).is_err());
         let d = std::env::temp_dir().join(format!("camada-teste-{}", std::process::id())); assert!(extrair(&d, &[z], None).is_err()); assert!(extrair(&d, &[zip(&[("x", b"")])], None).is_err()); assert!(!d.exists()); }
+    /// A size chosen by the file can't wrap around and send the search back to where it was: it never ended.
+    #[test] fn signing_block_that_loops() { let mut d = vec![0u8; 8]; let t = 8 + 16 + 24u64; d.extend(t.to_le_bytes()); d.extend((-8i64).to_le_bytes()); d.extend([0; 16]); d.extend(t.to_le_bytes()); d.extend(b"APK Sig Block 42"); let cd = d.len() as u32; d.extend(b"PK\x05\x06"); d.extend([0; 12]); d.extend(cd.to_le_bytes()); d.extend([0, 0]);
+        let (tx, rx) = std::sync::mpsc::channel(); std::thread::spawn(move || { let _ = tx.send(assinatura(&d).map(|_| ())); }); assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the search never ended").unwrap_err().contains("signing block")); }
+    #[test] fn manifest_with_a_header_larger_than_the_chunk() { let mut d = vec![0u8; 8]; d.extend([0x80, 1]); d.extend(200u16.to_le_bytes()); d.extend(8u32.to_le_bytes()); assert!(manifesto(&d).is_err()); }
+    /// The split APKs only have their signature checked once unpacked: the sizes they announce are added up before that.
+    #[test] fn package_that_unpacks_to_too_much() { let mut z = zip(&[("a.apk", b"x"), ("b.apk", b"x")]); let c = z.windows(4).position(|w| w == b"PK\x01\x02").unwrap(); for p in [c, c + 46 + 5] { z[p + 10] = 8; z[p + 24..p + 28].copy_from_slice(&0x3fff_ffffu32.to_le_bytes()) } let e = extrair(&std::env::temp_dir().join("camada-nada"), &[z], None).unwrap_err(); assert!(e.contains("too large"), "{e}"); }
+    #[test] fn sums_in_order() { let d: Vec<u8> = (0..(21 << 20) + 5).map(|i: usize| (i * 7 >> 9) as u8).collect(); let um: Vec<u8> = d.chunks(1 << 20).flat_map(|c| pedaco(&[c]).unwrap()).collect(); assert!(pedacos(&d).unwrap() == um); assert!(pedacos(&[]).unwrap().is_empty()); }
     #[test] fn sha_and_versions() { assert_eq!(hex(&sha256(&[b"a", b"bc"]).unwrap()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"); assert!(versao("2.750.1") > versao("2.749.1427") && versao("2.1000") > versao("2.999")); for v in ["", "..", "2..1", "../x", "2.a"] { assert!(!valida(v), "{v}") } }
     #[test] fn version_rollback() { let b = std::env::temp_dir().join(format!("camada-volta-{}", std::process::id())); let r = b.join("roblox"); for v in ["2.10.1", "2.9.1"] { std::fs::create_dir_all(r.join(v).join("assets/content")).unwrap(); for f in ["libroblox.so", crate::prova::ARQ] { std::fs::write(r.join(v).join(f), "").unwrap(); } } std::fs::write(r.join("atual"), "2.10.1").unwrap();
         vigiar(&b, &b); vigiar(&b, &b); assert_eq!(atual(&b).unwrap(), "2.10.1"); std::fs::write(b.join("versao-boa"), "2.10.1").unwrap(); vigiar(&b, &b); std::fs::remove_file(b.join("versao-boa")).unwrap(); std::fs::remove_file(r.join("boa")).unwrap(); vigiar(&b, &b); vigiar(&b, &b); assert_eq!(atual(&b).unwrap(), "2.10.1"); vigiar(&b, &b);

@@ -79,7 +79,9 @@ pub fn class(n: &str) -> R {
 pub fn text(o: R) -> Option<String> { if let K::Str(t) = &*obj(o)?.k.lock().unwrap() { Some(t.to_string_lossy().into_owned()) } else { None } }
 /// Creates an object with fields.
 pub fn with(c: &str, f: &[(&str, V)]) -> R { let o = new(c, K::Obj); for (k, v) in f { poe(obj(o).unwrap(), k, *v) } o }
-pub fn cname(o: R) -> String { obj(o).map(|o| o.class.clone()).unwrap_or("null".into()) }
+pub fn cname(o: R) -> String { classe(o).into() }
+/// The same without a copy, for what runs on every call. Good while the caller holds the object.
+pub fn classe<'a>(o: R) -> &'a str { obj(o).map_or("null", |o| &o.class) }
 pub fn show(v: V) -> String { match v { V::L(0) => "null".into(), V::L(o) => match &*obj(o).unwrap().k.lock().unwrap() { K::Str(t) => { let t = t.to_string_lossy(); if t.contains("ROBLOSECURITY") { "\"(session omitted)\"".into() } else { format!("{:?}", t.chars().take(160).collect::<String>()) } }, K::Class => format!("class {}", obj(o).unwrap().class),
     K::Prim(v, z) => format!("prim[{}]", v.len() / z), K::Arr(v) => format!("list[{}]", v.len()), _ => format!("<{}>", obj(o).unwrap().class) }, V::I(i) => i.to_string(), V::F(f) => f.to_string(), V::D(f) => f.to_string() } }
 

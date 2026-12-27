@@ -7,7 +7,7 @@ const REPO: &str = "PLNastalli/camada-android";
 /// Stays readable inside the program: that way the version of the .anterior copy can be known without running it (old ones would open the game).
 const MARCA: &str = concat!("camada-versao=", env!("CARGO_PKG_VERSION"), ";");
 pub fn versao() -> &'static str { std::hint::black_box(MARCA).trim_start_matches("camada-versao=").trim_end_matches(';') }
-fn curl(a: &[&str]) -> R<Vec<u8>> { let o = Command::new("curl").args(["-q", "-sSfL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10"]).args(a).output().map_err(|e| format!("couldn't run curl: {e}"))?; if o.status.success() { Ok(o.stdout) } else { Err(format!("the download failed: {}", String::from_utf8_lossy(&o.stderr).trim())) } }
+fn curl(a: &[&str]) -> R<Vec<u8>> { let o = Command::new("curl").args(["-q", "-sSfL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-filesize", "1073741824"]).args(a).output().map_err(|e| format!("couldn't run curl: {e}"))?; if o.status.success() { Ok(o.stdout) } else { Err(format!("the download failed: {}", String::from_utf8_lossy(&o.stderr).trim())) } }
 fn num(v: &str) -> Vec<u32> { v.trim_start_matches('v').split('.').map(|x| x.parse().unwrap_or(0)).collect() }
 /// The latest release: its version, and whether its signature is already there. The signature arrives minutes after the files, from the publisher's own computer.
 fn publicada(t: &str) -> R<(String, bool)> { let j = json(t); let v = j.get("tag_name").t().to_string(); if v.is_empty() || !v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') { return Err("unexpected answer from GitHub".into()) }

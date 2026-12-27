@@ -2,7 +2,7 @@
 //! permissions the user approved. No plugin enters Roblox's process, reads the session or sends commands to the game.
 use crate::c::*;
 use std::{io::Write, os::fd::{AsRawFd, FromRawFd, IntoRawFd}, path::{Path, PathBuf}, process::{Command, Stdio}, sync::Mutex};
-extern "C" { fn fcntl(fd: c_int, c: c_int, ...) -> c_int; }
+extern "C" { fn fcntl(fd: c_int, c: c_int, ...) -> c_int; fn setrlimit(r: c_int, l: *const [u64; 2]) -> c_int; }
 /// (name kept in the approvals, name shown, what it gives). Both names are accepted in plugin.conf.
 const PERM: [(&str, &str, &str); 4] = [("fps", "fps", "receive the frames per second"), ("sessao", "session", "know when Roblox opens and closes"), ("rede", "network", "access the internet"), ("gravar", "write", "save files in a folder of its own")];
 fn shown(p: &str) -> &str { PERM.iter().find(|x| x.0 == p).map_or(p, |x| x.1) }
@@ -35,17 +35,27 @@ fn argumentos(d: &Path, p: &Plugin) -> Vec<String> {
     a.extend(["--ro-bind".into(), d.join(&p.nome).to_string_lossy().into_owned(), "/plugin".into()]);
     if tem("gravar") { let g = d.join("dados").join(&p.nome); let _ = std::fs::create_dir_all(&g); a.extend(["--bind".into(), g.to_string_lossy().into_owned(), "/dados".into(), "--symlink".into(), "dados".into(), "/data".into()]) } a.extend(["--chdir".into(), "/plugin".into(), format!("/plugin/{}", p.exec)]); a
 }
+/// What a plugin prints goes to a file outside its sandbox.
+fn limitar(c: &mut Command, max: u64) { use std::os::unix::process::CommandExt; unsafe { c.pre_exec(move || if setrlimit(1, &[max, max]) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }); } }
 /// Starts the approved plugins before the game's sandbox, which only inherits the writing end of each.
 pub fn iniciar(base: &Path) { let d = pasta(base); let mut env = vec![]; for n in nomes(&d) { let p = match ler(&d, &n) { Ok(p) if aprovado(&d, &p) => p, Ok(_) => continue, Err(e) => { eprintln!("[plugins] {e}"); continue } };
         let saida = || std::fs::OpenOptions::new().create(true).append(true).open(d.join(format!("{n}.log"))).map_or(Stdio::null(), Stdio::from); let _ = std::fs::remove_file(d.join(format!("{n}.log")));
-        match Command::new("bwrap").args(argumentos(&d, &p)).stdin(Stdio::piped()).stdout(saida()).stderr(saida()).spawn() { Ok(mut f) => { let e = f.stdin.take().unwrap(); let fd = e.as_raw_fd(); unsafe { fcntl(fd, 2, 0 as c_int); fcntl(fd, 4, 0o4001 as c_int); } let _ = e.into_raw_fd(); println!("[plugins] {n} started"); env.push(format!("{fd}:{}", p.pede.join(","))) } Err(e) => eprintln!("[plugins] {n}: {e}") } }
+        let mut c = Command::new("bwrap"); if !p.pede.iter().any(|x| x == "gravar") { limitar(&mut c, 64 << 20) } // whoever may save files already chooses how much
+        match c.args(argumentos(&d, &p)).stdin(Stdio::piped()).stdout(saida()).stderr(saida()).spawn() { Ok(mut f) => { let e = f.stdin.take().unwrap(); let fd = e.as_raw_fd(); unsafe { fcntl(fd, 4, 0o4001 as c_int); } let _ = e.into_raw_fd(); println!("[plugins] {n} started"); env.push(format!("{fd}:{}", p.pede.join(","))) } Err(e) => eprintln!("[plugins] {n}: {e}") } }
     std::env::set_var("CAMADA_PLUGINS", env.join(";")); }
+/// Right before this process is replaced by the sandboxed one.
+pub fn passar() { for x in std::env::var("CAMADA_PLUGINS").unwrap_or_default().split(';') { if let Some(fd) = x.split_once(':').and_then(|x| x.0.parse::<c_int>().ok()) { unsafe { fcntl(fd, 2, 0 as c_int); } } } }
 static ABERTOS: Mutex<Vec<(std::fs::File, Vec<String>)>> = Mutex::new(vec![]);
 /// Inside the game: takes over the writing ends and doesn't pass them on to the web window.
 pub fn ligar() { let t = std::env::var("CAMADA_PLUGINS").unwrap_or_default(); std::env::remove_var("CAMADA_PLUGINS"); for x in t.split(';') { let Some((f, p)) = x.split_once(':') else { continue }; let Ok(fd) = f.parse::<c_int>() else { continue }; unsafe { if fd < 3 || fcntl(fd, 2, 1 as c_int) < 0 { continue } ABERTOS.lock().unwrap().push((std::fs::File::from_raw_fd(fd), lista(p))) } } }
 /// Writing doesn't block: a stuck plugin loses notices, and the game goes on.
 pub fn avisar(perm: &str, json: &str) { for (f, p) in ABERTOS.lock().unwrap().iter_mut() { if p.iter().any(|x| x == perm) { let _ = f.write_all(format!("{json}\n").as_bytes()); } } }
 #[cfg(test)] mod t { use super::*;
+    /// Each plugin only has its own pipe: one started later could otherwise write in the name of the game to the ones before it.
+    #[test] fn pipes_arent_shared() { let b = std::env::temp_dir().join(format!("camada-cano-{}", std::process::id())); let d = pasta(&b); for n in ["a", "b"] { std::fs::create_dir_all(d.join(n)).unwrap(); std::fs::write(d.join(n).join("x"), "").unwrap(); std::fs::write(d.join(n).join("plugin.conf"), "run=x").unwrap(); std::fs::write(d.join(format!("{n}.aprovado")), "").unwrap(); }
+        iniciar(&b); let v: Vec<c_int> = std::env::var("CAMADA_PLUGINS").unwrap().split(';').filter_map(|x| x.split_once(':')?.0.parse().ok()).collect(); if v.is_empty() { println!("no bwrap here") } for f in &v { assert_eq!(unsafe { fcntl(*f, 1) }, 1, "open to the next plugin") } passar(); for f in &v { assert_eq!(unsafe { fcntl(*f, 1) }, 0, "the game needs it") }
+        for f in v { drop(unsafe { std::fs::File::from_raw_fd(f) }) } std::env::remove_var("CAMADA_PLUGINS"); std::fs::remove_dir_all(b).unwrap(); }
+    #[test] fn log_has_a_limit() { let p = std::env::temp_dir().join(format!("camada-log-{}", std::process::id())); let mut c = Command::new("sh"); c.args(["-c", "head -c 300000 /dev/zero"]).stdout(std::fs::File::create(&p).unwrap()).stderr(Stdio::null()); limitar(&mut c, 100_000); let _ = c.status().unwrap(); let t = std::fs::metadata(&p).unwrap().len(); std::fs::remove_file(p).unwrap(); assert_eq!(t, 100_000); }
     #[test] fn permissions() { let b = std::env::temp_dir().join(format!("camada-plug-{}", std::process::id())); let d = pasta(&b); std::fs::create_dir_all(d.join("a")).unwrap(); let conf = |t: &str| std::fs::write(d.join("a/plugin.conf"), t).unwrap(); std::fs::write(d.join("a/x.sh"), "").unwrap();
         conf("executar=x.sh\npermissoes=fps"); let p = ler(&d, "a").unwrap(); assert!(!aprovado(&d, &p)); comando(&b, Some("a"), None).unwrap(); assert!(aprovado(&d, &p)); assert!(!argumentos(&d, &p).iter().any(|x| x == "--share-net" || x == "/dados"));
         conf("executar=x.sh\npermissoes=fps, rede"); let q = ler(&d, "a").unwrap(); assert!(!aprovado(&d, &q)); assert!(argumentos(&d, &q).iter().any(|x| x == "--share-net")); // now asks for more

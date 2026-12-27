@@ -3,7 +3,7 @@ use crate::c::*;
 use std::sync::OnceLock;
 
 pub struct Lib { pub base: usize, pub size: usize, pub phdr: usize, pub phnum: u16, pub symtab: usize, pub strtab: usize, pub nsyms: usize,
-    pub init: Vec<usize>, pub path: std::ffi::CString, relro: (usize, usize) }
+    pub init: Vec<usize>, pub path: std::ffi::CString, relro: (usize, usize), nomes: OnceLock<std::collections::HashMap<&'static [u8], usize>> }
 pub static LIB: OnceLock<Lib> = OnceLock::new();
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -109,22 +109,26 @@ pub unsafe fn load(path: &str, resolve: &dyn Fn(&str) -> Option<usize>, stub: &d
     let relro = ph.iter().find(|p| p.0 == 0x6474e552).map(|p| ((base + p.2[1]) & !4095, (base + p.2[1] + p.2[3]) & !4095)).unwrap_or((0, 0));
     let init = (0..g(27) / 8).map(|i| rd(g(25) + i * 8) as usize).filter(|&x| x != 0 && x != usize::MAX).collect();
     let abs = std::fs::canonicalize(path).unwrap().to_string_lossy().into_owned();
-    Ok((Lib { base, size, phdr: base + pho, phnum: phn as u16, symtab: sym, strtab: strt, nsyms, init, path: std::ffi::CString::new(abs).unwrap(), relro },
+    Ok((Lib { base, size, phdr: base + pho, phnum: phn as u16, symtab: sym, strtab: strt, nsyms, init, path: std::ffi::CString::new(abs).unwrap(), relro, nomes: OnceLock::new() },
         Report { relocs: rel.len(), missing }))
 }
 impl Lib {
     pub unsafe fn protect(&self) { if self.relro.1 > self.relro.0 { mprotect(self.relro.0 as P, self.relro.1 - self.relro.0, 1); } }
-    pub unsafe fn exports(&self) -> impl Iterator<Item = (String, usize)> + '_ {
+    /// The library never leaves memory, so its names can be borrowed.
+    pub unsafe fn exports(&self) -> impl Iterator<Item = (&'static [u8], usize)> + '_ {
         (1..self.nsyms).filter_map(move |i| { let e = self.symtab + i * 24;
             if *((e + 6) as *const u16) == 0 { return None }
-            Some((txt((self.strtab + *(e as *const u32) as usize) as S), self.base + *((e + 8) as *const usize))) })
+            Some((std::ffi::CStr::from_ptr((self.strtab + *(e as *const u32) as usize) as S).to_bytes(), self.base + *((e + 8) as *const usize))) })
     }
-    pub unsafe fn sym(&self, n: &str) -> Option<usize> { self.exports().find(|e| e.0 == n).map(|e| e.1) }
+    pub unsafe fn sym(&self, n: &str) -> Option<usize> { self.nomes.get_or_init(|| { let mut m = std::collections::HashMap::new(); for (n, a) in self.exports() { m.entry(n).or_insert(a); } m }).get(n.as_bytes()).copied() }
     pub fn has(&self, a: usize) -> bool { a >= self.base && a < self.base + self.size }
 }
 #[cfg(test)]
 mod t { use super::*;
     #[test] fn bad_files() { let p = std::env::temp_dir().join(format!("camada-elf{}", std::process::id())); let s = p.to_str().unwrap(); let erro = |d: &[u8]| { std::fs::write(&p, d).unwrap(); unsafe { load(s, &|_| None, &|_| 0) }.err().unwrap() }; assert_eq!(erro(b"\x7fELF"), "truncated headers"); assert!(erro(&[0; 80]).contains("ELF")); let mut c = [0u8; 80]; c[..6].copy_from_slice(b"\x7fELF\x02\x01"); c[16] = 3; c[18] = 62; c[32] = 64; c[56] = 9; assert_eq!(erro(&c), "truncated headers"); std::fs::remove_file(p).unwrap(); }
+    #[test] fn symbols_by_name() { let nomes: &'static [u8] = b"\0um\0dois\0fora\0"; let mut s = vec![0u64; 3]; for (n, dentro, v) in [(1u64, 1u64, 0x10u64), (4, 1, 0x20), (9, 0, 0x30), (1, 1, 0x40)] { s.extend([n | dentro << 48, v, 0]) }
+        let l = Lib { base: 0x1000, size: 0, phdr: 0, phnum: 0, symtab: s.as_ptr() as usize, strtab: nomes.as_ptr() as usize, nsyms: 5, init: vec![], path: Default::default(), relro: (0, 0), nomes: OnceLock::new() };
+        unsafe { assert_eq!((l.sym("um"), l.sym("dois"), l.sym("fora"), l.sym("")), (Some(0x1010), Some(0x1020), None, None)); } }
     #[test] fn groups() {
         // 3 relocations: a group of 2 (same info and delta), then 1 with an addend
         let d = [b"APS2".as_slice(), &[3, 0x10, 2, 3, 8, 7, 1, 8, 4, 1, 0x7f]].concat();

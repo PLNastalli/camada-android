@@ -37,7 +37,7 @@ pub fn conferir() -> Result<(), String> { if dentro() { return Ok(()) } let d = 
 pub fn entrar(ler: &[PathBuf], gravar: &Path, args: &[String]) {
     let Ok(eu) = std::env::current_exe() else { return }; let mut l = ler.to_vec(); l.push(eu.clone()); let a = argumentos(&l, gravar);
     crate::ajuda::iniciar(); crate::plugins::iniciar(&crate::pacote::base()); gamemode();
-    let e = match provar(&a) { Err(e) => e, Ok(()) => { /* after the plugins, so that none inherits the key */ crate::chaveiro::preparar(gravar); crate::atualiza::levar_trava(); crate::links::passar(); crate::ajuda::passar(); Command::new("bwrap").args(&a).arg(&eu).args(args).exec().to_string() } };
+    let e = match provar(&a) { Err(e) => e, Ok(()) => { /* after the plugins, so that none inherits the key */ crate::chaveiro::preparar(gravar); crate::atualiza::levar_trava(); crate::links::passar(); crate::ajuda::passar(); crate::plugins::passar(); Command::new("bwrap").args(&a).arg(&eu).args(args).exec().to_string() } };
     eprintln!("WARNING: running WITHOUT the sandbox: {e}");
 }
 /// Feral GameMode, if installed. The request applies to this process and ends with it; it needs D-Bus, so it comes before the sandbox. CAMADA_GAMEMODE=0 turns it off.
@@ -62,9 +62,9 @@ pub fn soltar_nucleos() { let Some(m) = std::env::var("CAMADA_NUCLEOS").ok().and
 /// --test-sandbox: tries to reach what should be out of reach.
 pub fn testar(dados: &str) -> i32 {
     let v = |n: &str| std::env::var(n).unwrap_or_default(); let (h, r) = (v("HOME"), v("XDG_RUNTIME_DIR")); let mut ruim = 0; let mut diz = |n: &str, ok: bool| { println!("[sandbox] {} {n}", if ok { "ok   " } else { ruim += 1; "FAIL " }) };
-    diz("active", dentro()); let visto: Vec<String> = std::fs::read_dir(&h).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !matches!(n.as_str(), ".local" | ".config" | ".icons" | ".fonts")).collect()).unwrap_or_default();
+    diz("active", dentro()); /* on the way to the fonts, to the data and to the program itself */ let nosso = |n: &str| matches!(n, ".local" | ".config" | ".icons" | ".fonts"); let visto: Vec<String> = std::fs::read_dir(&h).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !nosso(n)).collect()).unwrap_or_default();
     // only the path to the captures folder may show, without its neighbours
-    let cap = std::path::PathBuf::from(std::env::var_os("CAMADA_CAPTURAS").unwrap_or_default()); let mut p = std::path::PathBuf::from(&h); let mut so = true; while so && cap.starts_with(&p) && p != cap { let v: Vec<_> = std::fs::read_dir(&p).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default(); so = v.iter().all(|x| cap.starts_with(x)); match v.into_iter().next() { Some(x) => p = x, None => break } }
+    let cap = std::path::PathBuf::from(std::env::var_os("CAMADA_CAPTURAS").unwrap_or_default()); let mut p = std::path::PathBuf::from(&h); let mut so = true; while so && cap.starts_with(&p) && p != cap { let v: Vec<_> = std::fs::read_dir(&p).map(|d| d.flatten().filter(|e| p != Path::new(&h) || !nosso(&e.file_name().to_string_lossy())).map(|e| e.path()).collect()).unwrap_or_default(); so = v.iter().all(|x| cap.starts_with(x)); match v.into_iter().next() { Some(x) => p = x, None => break } }
     diz("empty home folder (except the captures folder)", visto.is_empty() || (so && cap.starts_with(&h))); for d in [".ssh", ".gnupg", ".mozilla", ".config/google-chrome", ".var", "Downloads"] { diz(&format!("no access to ~/{d}"), !Path::new(&h).join(d).exists()) }
     diz("no session D-Bus", !Path::new(&format!("{r}/bus")).exists() && v("DBUS_SESSION_BUS_ADDRESS").is_empty()); diz("no document portal", !Path::new(&format!("{r}/doc")).exists()); diz("no system D-Bus", !Path::new("/run/dbus/system_bus_socket").exists());
     diz("read-only system", ["/usr", "/etc"].iter().all(|d| std::fs::write(format!("{d}/.camada-teste"), "").is_err())); diz("can't see other processes", std::fs::read_dir("/proc").map_or(true, |d| d.flatten().filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())).count() < 5));

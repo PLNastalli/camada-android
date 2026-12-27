@@ -16,7 +16,7 @@ permissions=fps,session
 
 Plugins written for versions before 0.3.19 keep working: `executar`, `permissoes`, `sessao`, `rede`, `gravar` and `/dados` are still accepted, and each notice also carries the old fields (`evento`, `estado`). Look for the fields you need and ignore the rest.
 
-Notices arrive on standard input, one per line. When the game closes, the input ends and the plugin should exit. Its output goes to `plugins/NAME.log`.
+Notices arrive on standard input, one per line. When the game closes, the input ends and the plugin should exit. Its output goes to `plugins/NAME.log`, up to 64 MB: past that, a plugin without the `write` permission is ended.
 
 ```sh
 camada-android --plugins                  # list

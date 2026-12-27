@@ -50,14 +50,21 @@ impl Dbus {
         let mut id = 0u32; g!(l, c"g_variant_get", unsafe extern "C" fn(P, S, ...))(r, c"(u)".as_ptr(), &mut id); g!(l, c"g_variant_unref", unsafe extern "C" fn(P))(r); Some(id) }
     unsafe fn gira(&self) -> Option<()> { let f = g!(self.l, c"g_main_context_iteration", unsafe extern "C" fn(P, c_int) -> c_int); while f(std::ptr::null_mut(), 0) != 0 {} Some(()) }
 }
+/// The next request. None at the end. No request is this long: a longer line is thrown away as it arrives, and comes out empty.
+fn proxima(r: &mut impl BufRead) -> Option<String> { const MAX: usize = 256; let (mut l, mut longa, mut leu) = (vec![], false, false);
+    loop { let b = match r.fill_buf() { Ok(b) => b, Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue, Err(_) => return None }; if b.is_empty() { if !leu { return None } break } leu = true;
+        let f = b.iter().position(|c| *c == b'\n'); let n = f.unwrap_or(b.len()); longa |= l.len() + n > MAX; if longa { l.clear() } else { l.extend(&b[..n]) } r.consume(n + f.is_some() as usize); if f.is_some() { break } }
+    Some(String::from_utf8_lossy(&l).trim_end_matches('\r').into()) }
 /// --helper: lives as long as the game holds the other end of the pipe.
-pub fn processo() -> ! { unsafe { extern "C" { fn prctl(o: c_int, ...) -> c_int; } prctl(15, c"camada-ajuda".as_ptr()); } let (tx, rx) = mpsc::channel(); std::thread::spawn(move || { for l in std::io::BufReader::new(std::io::stdin()).lines() { let Ok(l) = l else { break }; if let Some(p) = entender(&l) { if tx.send(p).is_err() { break } } } });
+pub fn processo() -> ! { unsafe { extern "C" { fn prctl(o: c_int, ...) -> c_int; } prctl(15, c"camada-ajuda".as_ptr()); } /* with a limit: while a notice is slow, the rest waits in the pipe instead of piling up here */ let (tx, rx) = mpsc::sync_channel(32); std::thread::spawn(move || { let mut r = std::io::BufReader::new(std::io::stdin()); while let Some(l) = proxima(&mut r) { if let Some(p) = entender(&l) { if tx.send(p).is_err() { break } } } });
     let mut d: Option<Dbus> = None; let mut freio = Freio::default(); let mut com_pasta: Vec<u32> = vec![];
     loop { match rx.recv_timeout(Duration::from_millis(if com_pasta.is_empty() { 60_000 } else { 200 })) { Err(mpsc::RecvTimeoutError::Disconnected) => std::process::exit(0), Err(_) => {}
             Ok(p) if !freio.passa(&p, Instant::now()) => {} Ok(Pede::Robux) => abrir(ROBUX), Ok(Pede::Pasta) => pasta(),
             Ok(Pede::Aviso { titulo, texto, pasta }) => unsafe { if d.is_none() { d = Dbus::abrir() } match d.as_ref().and_then(|d| d.avisar(titulo, &texto, pasta)) { Some(id) if pasta => { com_pasta.push(id); if com_pasta.len() > 8 { com_pasta.remove(0); } } Some(_) => {} None => d = None } } }
         if let Some(d) = &d { unsafe { d.gira(); } } for id in std::mem::take(&mut *CLICADO.lock().unwrap()) { if let Some(k) = com_pasta.iter().position(|x| *x == id) { com_pasta.remove(k); pasta() } } } }
 #[cfg(test)] mod t { use super::*;
+    /// The other end is the sandboxed game: a line without an end can't fill the memory of the helper outside.
+    #[test] fn endless_line() { let t = [&vec![b'x'; 5 << 20][..], b"\nrobux\n\xff\xfe\npasta"].concat(); let mut r = std::io::BufReader::new(&t[..]); let mut v = vec![]; while let Some(l) = proxima(&mut r) { assert!(l.capacity() <= 4096, "kept {} bytes", l.capacity()); if let Some(p) = entender(&l) { v.push(p) } } assert_eq!(v, [Pede::Robux, Pede::Pasta]); }
     #[test] fn only_what_is_on_the_list() { assert_eq!(entender("robux"), Some(Pede::Robux)); assert_eq!(entender("robux\thttps://mal.com"), Some(Pede::Robux)); assert!(matches!(entender("foto\tRoblox 2026-12-27 10-00-00 (1).png"), Some(Pede::Aviso { pasta: true, .. })));
         for l in ["", "foto", "foto\t../../x", "foto\tRoblox <b>hi</b>.png", "foto\tYour account was banned", "abrir\thttps://x", "video\tRoblox /etc/passwd", "aviso\toi"] { assert_eq!(entender(l), None, "{l}") }
         let mut f = Freio::default(); let t = Instant::now(); assert!(f.passa(&Pede::Robux, t) && !f.passa(&Pede::Robux, t + Duration::from_millis(2900)) && f.passa(&Pede::Pasta, t) && f.passa(&Pede::Robux, t + Duration::from_millis(3000))); }

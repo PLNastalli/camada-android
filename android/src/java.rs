@@ -63,7 +63,7 @@ pub fn field(o: usize, m: &M) -> Option<V> {
         _ => {} }
     desconhecido(&format!("field {}.{}:{} (on {})", m.class, m.name, m.sig, cname(o))); None
 }
-fn desconhecido(t: &str) { if UNK.lock().unwrap().get_or_insert_default().insert(t.into()) { eprintln!("[java] no answer of its own: {t}") } }
+fn desconhecido(t: &str) { let mut u = UNK.lock().unwrap(); let u = u.get_or_insert_default(); if !u.contains(t) { u.insert(t.into()); eprintln!("[java] no answer of its own: {t}") } }
 
 pub fn call(o: usize, m: &M, a: &[V]) -> Option<V> {
     let r = call2(o, m, a);
@@ -78,9 +78,9 @@ fn call2(o: usize, m: &M, a: &[V]) -> Option<V> {
     let ok = Some(V::I(0)); let nil = Some(V::L(0));
     let arg = |i: usize| a.get(i).copied().unwrap_or(V::L(0)); let t = |i: usize| text(arg(i).l()).unwrap_or_default();
     let d = DIRS.get();
-    if let Some(p) = cname(o).strip_prefix("camada/Vibra").and_then(|p| crate::vibra::PEDIDOS.into_iter().find(|x| *x == p)).filter(|_| m.name == "run") { if p == "SupportsHaptics" || p == "GetMotors" { pede(Pedido::Vibra(p)) } else { crate::vibra::mensagem(p, &t(0)) } return if m.ret == b'V' { ok } else { Some(st("")) } }
-    if let Some(p) = cname(o).strip_prefix("camada/Partilha").filter(|_| m.name == "run") { crate::partilha::mensagem(p, &t(0)); return if m.ret == b'V' { ok } else { Some(st("")) } }
-    if cname(o).starts_with("camada/") && m.name == "run" { return crate::web::mensagem(&cname(o), arg(0).l()).map(|t| if m.ret == b'V' { V::I(0) } else { st(&t) }) }
+    if let Some(p) = classe(o).strip_prefix("camada/Vibra").and_then(|p| crate::vibra::PEDIDOS.into_iter().find(|x| *x == p)).filter(|_| m.name == "run") { if p == "SupportsHaptics" || p == "GetMotors" { pede(Pedido::Vibra(p)) } else { crate::vibra::mensagem(p, &t(0)) } return if m.ret == b'V' { ok } else { Some(st("")) } }
+    if let Some(p) = classe(o).strip_prefix("camada/Partilha").filter(|_| m.name == "run") { crate::partilha::mensagem(p, &t(0)); return if m.ret == b'V' { ok } else { Some(st("")) } }
+    if m.name == "run" && classe(o).starts_with("camada/") { return crate::web::mensagem(classe(o), arg(0).l()).map(|t| if m.ret == b'V' { V::I(0) } else { st(&t) }) }
     if m.name == "onSetCookie" { crate::web::cookies(arg(0).l(), arg(1).l()); return ok }
     // generic objects: AutoValue getters read the field of the same name
     if a.is_empty() && !m.st { if let Some(v) = obj(o).and_then(|x| x.f.lock().unwrap().get(&m.name).copied()) { return Some(v) } }
@@ -91,7 +91,7 @@ fn call2(o: usize, m: &M, a: &[V]) -> Option<V> {
         "getAssets" => return Some(V::L(assets())),
         "getPackageName" => return Some(st("com.roblox.client")),
         "getFilesDir" => return Some(file(&d?.files)), "getCacheDir" => return Some(file(&d?.cache)), "getExternalFilesDir" => return Some(file(&d?.ext)), "getDataDir" => return Some(file(&d?.data)),
-        "getAbsolutePath" | "getPath" | "toString" if cname(o) == "java/io/File" => return obj(o)?.f.lock().unwrap().get("path").copied(),
+        "getAbsolutePath" | "getPath" | "toString" if classe(o) == "java/io/File" => return obj(o)?.f.lock().unwrap().get("path").copied(),
         "hashCode" => return Some(V::I(o as i32 as i64)), "equals" => return Some(V::I((o == arg(0).l() || (text(o).is_some() && text(o) == text(arg(0).l()))) as i64)),
         "getClass" => return Some(V::L(class(&cname(o)))),
         _ => {} } }
