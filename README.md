@@ -57,7 +57,7 @@ You also need your graphics driver's Vulkan package. `camada-android --conferir`
 | Several accounts at once, plugins, GameMode | Tested with two instances side by side |
 | Touchscreen (native Wayland only) | Implemented, never tried on a real screen |
 | G-Sync/FreeSync | Left to the desktop: full screen and "game" hint are there, but no VRR monitor was tested |
-| Microphone | Implemented, never tried in a voice chat |
+| Microphone | Works against a test sound server; voice chat in a real game not confirmed yet |
 | Discord Rich Presence | Tested only against a simulated Discord |
 | Hardware | One PC: Ubuntu-based, KDE, NVIDIA RTX 5070 Ti. AMD and Intel are untested |
 
@@ -118,6 +118,7 @@ A plugin is a separate program that receives notices, one JSON line at a time. I
 | `CAMADA_HZ=144` | report another refresh rate |
 | `CAMADA_MOUSE_BRUTO=0` | keep the system's mouse acceleration in the camera |
 | `CAMADA_MICROFONE=0` | the game only gets silence |
+| `CAMADA_AUDIO=audiotrack` | old sound output, playback only (no microphone) |
 | `CAMADA_MUDO=1` | no sound |
 | `CAMADA_DISCORD_ID=…` | show "playing" on Discord, using your own Discord application ID |
 | `CAMADA_SEM_ATUALIZAR=1` | don't check for new Roblox versions |

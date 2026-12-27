@@ -100,7 +100,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
     println!("[6] superfície entregue ao motor ({w}x{hh})");
     if std::env::var_os("CAMADA_TELA_CHEIA").is_some() { janela::tela_cheia() } crate::plugins::avisar("sessao", "{\"evento\":\"sessao\",\"estado\":\"abriu\"}");
     use std::io::Write; let _ = std::io::stdout().flush();
-    let t0 = std::time::Instant::now(); let (mut mx, mut my) = (0f32, 0f32); let mut salvo = t0; let mut pintado = t0; let mut mudou: Option<std::time::Instant> = None; let mut caixa: Option<(i64, String, bool, janela::Caixa)> = None; let mut preso = false;
+    let t0 = std::time::Instant::now(); let (mut mx, mut my) = (0f32, 0f32); let mut salvo = t0; let mut pintado = t0; let mut mudou: Option<std::time::Instant> = None; let mut caixa: Option<(i64, String, bool, janela::Caixa)> = None; let mut preso = false; let mut caixa_velha = false;
     let f = |m: &str| nat(m).unwrap_or(0);
     let key = f(&format!("{GL}.nativePassKeyEvent")); let mv = f(&format!("{IN}.nativePassMouseMove")); let bt = f(&format!("{IN}.nativePassMouseButton")); let wh = f(&format!("{IN}.nativePassMouseWheel")); let lk = f(&format!("{IN}.nativeGetMainWindowIsMouseLockedCenter"));
     let (e, cg, ci) = (jni::env(), class(GL), class(IN)); let mut pronto = false;
@@ -116,7 +116,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
         if segundos.is_some_and(|s| t0.elapsed().as_secs() >= s) { web::fechar(); web::salvar(); println!("[7] tempo de teste encerrado; {:.0} FPS nos últimos segundos", (crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) - marca.0) as f32 / marca.1.elapsed().as_secs_f32()); return }
         if pronto && salvo.elapsed().as_secs() >= 30 { salvo = std::time::Instant::now(); web::salvar() }
         while let Ok(p) = rx.try_recv() { match p {
-            Pedido::Teclado(id, t, manual, c) => { if crate::verbose() { eprintln!("[camada] campo de texto ativo") } janela::editar(None, ""); janela::editar(Some(&c), &t); caixa = Some((id, t, manual, c)) } Pedido::SemTeclado => { caixa = None; janela::editar(None, "") }
+            Pedido::Teclado(id, t, manual, c) => { if crate::verbose() { eprintln!("[camada] campo de texto ativo") } janela::editar(None, ""); janela::editar(Some(&c), &t); caixa = Some((id, t, manual, c)) } Pedido::SemTeclado => { caixa = None; janela::editar(None, "") } Pedido::CaixaMudou => caixa_velha = true,
             Pedido::Iniciar => {
                 n!(&format!("{NS}.nativeSetDeviceInfo"), class(NS); device() => R; ());
                 n!(&format!("{mg}.nativeAppBridgeSetInitParams"), class(mg); init_params() => R; ());
@@ -140,6 +140,8 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
             n!(&ga("onSurfaceChangedNative"), act; h => i64, surface() => R, 1 => c_int, w => c_int, hh => c_int; ());
             n!(&ga("onContentRectChangedNative"), act; h => i64, 0 => c_int, 0 => c_int, w => c_int, hh => c_int; ()); n!(&ga("onConfigurationChangedNative"), act; h => i64, config() => R; ()); }
         // redesenha a caixa de texto: o conteúdo se perde se a janela sair da tela
+        // o campo pode se mover ou crescer depois de receber o foco (a busca abre com animação); o motor avisa e o Android relê o lugar dele
+        if let Some((_, b, _, c)) = &mut caixa { if caixa_velha || pintado.elapsed().as_millis() >= 250 { let n = n!(&format!("{GL}.nativeGetTextBoxInfo"), cg; ; R).and_then(crate::java::caixa); if let Some(n) = n.filter(|n| n != c && { let (w, h) = android::size(); n.cabe(w, h) }) { janela::editar(None, ""); janela::editar(Some(&n), b); *c = n } } } caixa_velha = false;
         if let Some((_, b, _, c)) = &caixa { if pintado.elapsed().as_millis() >= 250 { pintado = std::time::Instant::now(); janela::editar(Some(c), b) } }
         let z = janela::escala(); for ev in janela::eventos() {
             match ev {
