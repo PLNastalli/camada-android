@@ -115,7 +115,7 @@ fn main() {
             // como o app faz ao iniciar: versões anteriores à 2.750 leem os certificados daqui
             let ca = format!("{}/exe/ssl", dirs.files); if let Ok(c) = std::fs::read(a.join("ssl/cacert.pem")) { let _ = std::fs::create_dir_all(&ca); let ca = format!("{ca}/cacert.pem"); if std::fs::read(&ca).ok().as_ref() != Some(&c) { let _ = std::fs::write(ca, c); } }
             let _ = android::ASSETS.set(a); let _ = java::DIRS.set(dirs);
-            if !sandbox::dentro() || std::path::Path::new("/.flatpak-info").exists() { chaveiro::preparar(std::path::Path::new(&java::DIRS.get().unwrap().data)) } chaveiro::ligar(); jogo::iniciar(); painel::iniciar(); plugins::ligar(); links::escutar(&java::DIRS.get().unwrap().data); links::discord();
+            if !sandbox::dentro() || std::path::Path::new("/.flatpak-info").exists() { chaveiro::preparar(std::path::Path::new(&java::DIRS.get().unwrap().data)) } chaveiro::ligar(); sandbox::soltar_nucleos(); jogo::iniciar(); painel::iniciar(); plugins::ligar(); links::escutar(&java::DIRS.get().unwrap().data); links::discord();
             if let Err(e) = janela::abrir(1280, 720) { eprintln!("erro: {e}"); fim(1) }
         }
         println!("[4] JNI_OnLoad devolveu {:#x}", app::onload());

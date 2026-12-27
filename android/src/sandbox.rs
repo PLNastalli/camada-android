@@ -28,7 +28,20 @@ pub fn entrar(ler: &[PathBuf], gravar: &Path, args: &[String]) {
     eprintln!("AVISO: rodando SEM isolamento: {e}");
 }
 /// Feral GameMode, se instalado. O pedido vale para este processo e acaba com ele; precisa do D-Bus, então vem antes do isolamento. CAMADA_GAMEMODE=0 desliga.
-fn gamemode() { if std::env::var("CAMADA_GAMEMODE").is_ok_and(|v| v == "0") { return } use crate::c::*; unsafe { let l = dlopen(c"libgamemode.so.0".as_ptr(), 2); if l.is_null() { return } let p = dlsym(l, c"real_gamemode_request_start".as_ptr()); if p.is_null() { return } let f: unsafe extern "C" fn() -> c_int = std::mem::transmute(p); println!("[gamemode] {}", if f() == 0 { "ligado" } else { "não respondeu" }) } }
+fn gamemode() { if std::env::var("CAMADA_GAMEMODE").is_ok_and(|v| v == "0") { return } use crate::c::*; unsafe { let l = dlopen(c"libgamemode.so.0".as_ptr(), 2); if l.is_null() { return } let p = dlsym(l, c"real_gamemode_request_start".as_ptr()); if p.is_null() { return } let f: unsafe extern "C" fn() -> c_int = std::mem::transmute(p); let antes = nucleos(0); println!("[gamemode] {}", if f() == 0 { "ligado" } else { "não respondeu" });
+    if let Some(m) = antes { std::env::set_var("CAMADA_NUCLEOS", texto(&m)); if nucleos(0).is_some_and(|x| conta(&x) < conta(&m)) { prender(0, &m); println!("[gamemode] prendeu o jogo em poucos núcleos; devolvi os {}", conta(&m)) } } } }
+// ---- núcleos permitidos (sched_setaffinity). O GameMode escolhe os de maior frequência, e em processadores com dois núcleos favoritos (i9 13900K e parecidos) o jogo inteiro acabava só neles.
+type Nucleos = [u64; 16];
+extern "C" { fn sched_getaffinity(p: i32, n: usize, m: *mut Nucleos) -> i32; fn sched_setaffinity(p: i32, n: usize, m: *const Nucleos) -> i32; }
+fn nucleos(t: i32) -> Option<Nucleos> { let mut m = [0; 16]; (unsafe { sched_getaffinity(t, 128, &mut m) } >= 0 && m != [0; 16]).then_some(m) }
+fn prender(t: i32, m: &Nucleos) { unsafe { sched_setaffinity(t, 128, m); } }
+fn conta(m: &Nucleos) -> u32 { m.iter().map(|x| x.count_ones()).sum() }
+fn texto(m: &Nucleos) -> String { m.iter().map(|x| format!("{x:x}")).collect::<Vec<_>>().join(",") }
+fn de_texto(t: &str) -> Option<Nucleos> { let mut m = [0; 16]; for (i, x) in t.split(',').enumerate() { *m.get_mut(i)? = u64::from_str_radix(x, 16).ok()? } (m != [0; 16]).then_some(m) }
+/// Com o jogo aberto: o GameMode pode prender as threads um pouco depois do pedido. Só devolve o que havia antes dele; uma escolha do usuário (taskset) já vem nessa conta.
+pub fn soltar_nucleos() { let Some(m) = std::env::var("CAMADA_NUCLEOS").ok().and_then(|t| de_texto(&t)) else { return }; std::thread::spawn(move || for _ in 0..12 { let mut n = 0;
+    for t in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() { if let Ok(t) = t.file_name().to_string_lossy().parse() { if nucleos(t).is_some_and(|x| conta(&x) < conta(&m)) { prender(t, &m); n += 1 } } } if n > 0 { println!("[gamemode] {n} threads soltas para {} núcleos", conta(&m)) } std::thread::sleep(std::time::Duration::from_secs(5)) }); }
+#[cfg(test)] mod t { use super::*; #[test] fn lista_de_nucleos() { let mut m = [0; 16]; m[0] = 0xf00; m[2] = 1; assert_eq!((conta(&m), de_texto(&texto(&m))), (5, Some(m))); assert!(de_texto("0,0").is_none() && de_texto("xyz").is_none()); assert!(nucleos(0).is_some()); } }
 /// --testar-sandbox: tenta alcançar o que deveria estar fora do alcance.
 pub fn testar(dados: &str) -> i32 {
     let v = |n: &str| std::env::var(n).unwrap_or_default(); let (h, r) = (v("HOME"), v("XDG_RUNTIME_DIR")); let mut ruim = 0; let mut diz = |n: &str, ok: bool| { println!("[sandbox] {} {n}", if ok { "ok   " } else { ruim += 1; "FALHA" }) };
