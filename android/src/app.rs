@@ -112,7 +112,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
         if segundos.is_some_and(|s| t0.elapsed().as_secs() + 4 >= s) && marca.0 == 0 { marca = (crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst), std::time::Instant::now()) }
         // FPS real a cada 5 s em dados/fps.log (recomeça a cada execução, no máximo 2 h)
         if medida.0.elapsed().as_secs() >= 5 && medida.2 < 1440 { use std::io::Write; let q = crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst); let p = format!("{}/fps.log", d.data);
-            if let Ok(mut a) = std::fs::OpenOptions::new().create(true).write(true).append(medida.2 > 0).truncate(medida.2 == 0).open(p) { let _ = writeln!(a, "{:5} s  {:.0} FPS", t0.elapsed().as_secs(), (q - medida.1) as f32 / medida.0.elapsed().as_secs_f32()); }
+            if let Ok(mut a) = std::fs::OpenOptions::new().create(true).write(true).append(medida.2 > 0).truncate(medida.2 == 0).open(p) { let _ = writeln!(a, "{:5} s  {:.0} FPS{}", t0.elapsed().as_secs(), (q - medida.1) as f32 / medida.0.elapsed().as_secs_f32(), if foco { "" } else { "  (segundo plano)" }); }
             crate::plugins::avisar("fps", &format!("{{\"evento\":\"fps\",\"fps\":{:.0}}}", (q - medida.1) as f32 / medida.0.elapsed().as_secs_f32()));
             medida = (std::time::Instant::now(), q, medida.2 + 1) }
         android::poll_once(4, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
