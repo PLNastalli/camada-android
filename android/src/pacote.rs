@@ -103,7 +103,7 @@ fn manifesto(d: &[u8]) -> R<(String, String, u32)> {
 
 // ---- pastas
 pub fn base() -> PathBuf { std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")).join("camada-android") }
-fn versao(t: &str) -> Vec<u32> { t.split('.').map(|x| x.parse().unwrap_or(0)).collect() }
+pub fn versao(t: &str) -> Vec<u32> { t.split('.').map(|x| x.parse().unwrap_or(0)).collect() }
 fn valida(t: &str) -> bool { !t.is_empty() && t.len() < 40 && t.split('.').all(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit())) }
 pub fn atual(b: &Path) -> Option<String> { let v = std::fs::read_to_string(b.join("roblox/atual")).ok()?.trim().to_string(); (valida(&v) && b.join("roblox").join(&v).join("libroblox.so").exists() && b.join("roblox").join(&v).join("assets/content").is_dir()).then_some(v) }
 fn io<T>(r: std::io::Result<T>, q: &str) -> R<T> { r.map_err(|e| format!("{q}: {e}")) }
@@ -190,10 +190,10 @@ fn vigiar(b: &Path, dados: &Path) { let Some(a) = atual(b) else { return }; let 
     let n = std::fs::read_to_string(&t).ok().and_then(|x| x.strip_prefix(&format!("{a} "))?.parse::<u32>().ok()).unwrap_or(0);
     if n >= 2 && outra(b).is_some_and(|o| versao(&o) < versao(&a)) { match voltar(b) { Ok(v) => { eprintln!("[pacote] o Roblox {a} não funcionou em {n} tentativas; voltando para o {v}"); return } Err(e) => eprintln!("[pacote] {e}") } } let _ = std::fs::write(t, format!("{a} {}", n + 1)); }
 pub fn dados() -> PathBuf { std::env::var_os("CAMADA_DADOS").map(PathBuf::from).unwrap_or_else(|| base().join("dados")) }
-/// Abertura normal: instala na primeira vez, procura versão nova uma vez por dia e devolve a pasta da versão. Sem internet, usa a que já tem.
+/// Abertura normal: instala na primeira vez, procura versão nova uma vez por dia (em toda abertura até o 2.750, que corrige as texturas; ver vulkan.rs) e devolve a pasta da versão. Sem internet, usa a que já tem.
 pub fn preparar() -> R<PathBuf> {
     let b = base(); let marca = b.join("roblox/verificado"); let filho = || { let _ = std::env::current_exe().and_then(|e| std::process::Command::new(e).arg("--instalar").status()); }; let recente = std::fs::metadata(&marca).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() < 86400);
-    match atual(&b) { None => filho(), Some(a) if !recente && std::env::var_os("CAMADA_SEM_ATUALIZAR").is_none() => { let _ = std::fs::write(&marca, ""); if let Ok((v, _)) = consultar("6") { if versao(&v) > versao(&a) && !recusada(&b, &v) { filho() } } } _ => {} }
+    match atual(&b) { None => filho(), Some(a) if (!recente || versao(&a) < vec![2, 750]) && std::env::var_os("CAMADA_SEM_ATUALIZAR").is_none() => { let _ = std::fs::write(&marca, ""); if let Ok((v, _)) = consultar("6") { if versao(&v) > versao(&a) && !recusada(&b, &v) { filho() } } } _ => {} }
     vigiar(&b, &dados()); let v = atual(&b).ok_or("o Roblox não foi instalado")?; let _ = crate::java::VERSAO.set(v.clone()); Ok(b.join("roblox").join(v))
 }
 

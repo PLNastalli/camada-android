@@ -89,7 +89,7 @@ This repository contains no Roblox files. Roblox doesn't offer the APK as a dire
 camada-android --apk=base.apk --apk=split_config.x86_64.apk
 ```
 
-New versions are checked once a day. The previous one is kept: if a new version fails to run for 10 seconds in two launches, the old one comes back. You can also go back with `--voltar-versao`.
+New versions are checked once a day, or every time you open the game while Roblox is older than 2.750, because on a 16 GB card those versions left only 64 MB for textures. The previous one is kept: if a new version fails to run for 10 seconds in two launches, the old one comes back. You can also go back with `--voltar-versao`.
 
 ## Your data and the sandbox
 
