@@ -1,0 +1,37 @@
+//! Links roblox://, instância única e presença no Discord.
+use std::{io::{Read, Write}, os::unix::net::{UnixListener, UnixStream}, time::Duration};
+/// Aceita roblox:// e o roblox-player: do botão "Jogar" do site, que vira roblox://. O tíquete de login do site é descartado: vale a sessão já aberta aqui.
+pub fn normal(u: &str) -> Option<String> {
+    let limpo = |s: &str| s.len() < 4096 && s.bytes().all(|b| b.is_ascii_graphic());
+    if let Some(r) = u.strip_prefix("roblox://").or_else(|| u.strip_prefix("roblox:")) { return limpo(r).then(|| format!("roblox://{}", r.trim_start_matches('/'))) }
+    let r = u.strip_prefix("roblox-player:")?; let p = decodifica(r.split('+').find_map(|p| p.strip_prefix("placelauncherurl:"))?); let q = p.split_once('?')?.1; let mut o = vec![]; let mut lugar = false;
+    for par in q.split('&') { let (k, v) = par.split_once('=')?; let ok = !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'); if !ok { continue }
+        match k { "placeId" if v.bytes().all(|b| b.is_ascii_digit()) => { lugar = true; o.push(format!("placeId={v}")) } "gameId" => o.push(format!("gameInstanceId={v}")), "linkCode" | "accessCode" => o.push(format!("{k}={v}")), _ => {} } }
+    lugar.then(|| format!("roblox://experiences/start?{}", o.join("&")))
+}
+fn decodifica(t: &str) -> String { let b = t.as_bytes(); let (mut i, mut o) = (0, vec![]); while i < b.len() { if b[i] == b'%' { if let Some(x) = t.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) { o.push(x); i += 3; continue } } o.push(b[i]); i += 1 } String::from_utf8_lossy(&o).into_owned() }
+fn soquete(dados: &str) -> String { format!("{dados}/camada.sock") }
+/// Entrega o link a uma janela já aberta com os mesmos dados. false: não há nenhuma.
+pub fn entregar(dados: &str, link: Option<&str>) -> bool { let Ok(mut s) = UnixStream::connect(soquete(dados)) else { return false }; let _ = s.write_all(link.unwrap_or("").as_bytes()); true }
+pub fn escutar(dados: &str) { let p = soquete(dados); if UnixStream::connect(&p).is_ok() { return } let _ = std::fs::remove_file(&p); let Ok(l) = UnixListener::bind(&p) else { eprintln!("[links] não consegui escutar em {p}"); return };
+    std::thread::spawn(move || for s in l.incoming().flatten() { let _ = s.set_read_timeout(Some(Duration::from_secs(2))); let mut t = String::new(); let _ = s.take(4096).read_to_string(&mut t); if let Some(u) = normal(&t) { println!("[links] recebido"); crate::java::pede(crate::java::Pedido::Link(u)) } }); }
+/// Mostra "jogando" no Discord. Só liga com CAMADA_DISCORD_ID (o número do seu aplicativo no portal do Discord).
+pub fn discord() {
+    let Some(id) = std::env::var("CAMADA_DISCORD_ID").ok().filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())) else { return };
+    std::thread::spawn(move || { let ini = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()); let r = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+        loop { let s = ["", "app/com.discordapp.Discord/", "snap.discord/"].iter().flat_map(|d| (0..10).map(move |i| format!("{d}discord-ipc-{i}"))).find_map(|n| UnixStream::connect(format!("{r}/{n}")).ok());
+            if let Some(mut s) = s { let _ = s.set_read_timeout(Some(Duration::from_secs(5))); if apresenta(&mut s, &id, ini).is_some() { println!("[discord] presença ligada"); let _ = s.set_read_timeout(None); while quadro(&mut s).is_some() {} } }
+            std::thread::sleep(Duration::from_secs(30)) } });
+}
+fn manda(s: &mut impl Write, op: u32, t: &str) -> Option<()> { let mut b = op.to_le_bytes().to_vec(); b.extend((t.len() as u32).to_le_bytes()); b.extend(t.bytes()); s.write_all(&b).ok() }
+fn quadro(s: &mut impl Read) -> Option<(u32, String)> { let mut c = [0u8; 8]; s.read_exact(&mut c).ok()?; let n = u32::from_le_bytes(c[4..].try_into().unwrap()) as usize; if n > 1 << 20 { return None } let mut b = vec![0; n]; s.read_exact(&mut b).ok()?; let op = u32::from_le_bytes(c[..4].try_into().unwrap()); (op != 2).then(|| (op, String::from_utf8_lossy(&b).into_owned())) }
+fn apresenta<T: Read + Write>(s: &mut T, id: &str, ini: u64) -> Option<()> { manda(s, 0, &format!("{{\"v\":1,\"client_id\":\"{id}\"}}"))?; quadro(s)?.1.contains("READY").then_some(())?;
+    // dentro do sandbox o número do processo é outro; o Discord só o usa para limpar a presença
+    manda(s, 1, &format!("{{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"1\",\"args\":{{\"pid\":{},\"activity\":{{\"details\":\"Roblox\",\"state\":\"camada-android\",\"timestamps\":{{\"start\":{ini}}}}}}}}}", std::process::id()))?; (!quadro(s)?.1.contains("\"ERROR\"")).then_some(()) }
+#[cfg(test)] mod t { use super::*;
+    #[test] fn enderecos() { assert_eq!(normal("roblox://placeId=1818").as_deref(), Some("roblox://placeId=1818")); assert_eq!(normal("roblox:/experiences/start?placeId=1").as_deref(), Some("roblox://experiences/start?placeId=1"));
+        assert_eq!(normal("roblox-player:1+launchmode:play+gameinfo:SEGREDO+launchtime:1+placelauncherurl:https%3A%2F%2Fassetgame.roblox.com%2Fgame%2FPlaceLauncher.ashx%3Frequest%3DRequestGameJob%26placeId%3D1818%26gameId%3Dab-12%26isPlayTogetherGame%3Dfalse+robloxLocale:pt_br").as_deref(), Some("roblox://experiences/start?placeId=1818&gameInstanceId=ab-12"));
+        for u in ["https://x", "roblox://a b", "roblox://a\nb", "roblox-player:1", "roblox-player:1+placelauncherurl:x%3FplaceId%3D1%0a", ""] { assert!(normal(u).is_none(), "{u}") } }
+    #[test] fn instancia_e_discord() { let d = std::env::temp_dir().join(format!("camada-l{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); let ds = d.to_str().unwrap(); assert!(!entregar(ds, None)); let l = UnixListener::bind(soquete(ds)).unwrap(); assert!(entregar(ds, Some("roblox://placeId=1"))); let mut t = String::new(); l.accept().unwrap().0.read_to_string(&mut t).unwrap(); assert_eq!(t, "roblox://placeId=1"); std::fs::remove_file(soquete(ds)).unwrap(); std::fs::remove_dir(&d).unwrap();
+        let (mut a, mut b) = UnixStream::pair().unwrap(); let h = std::thread::spawn(move || { assert_eq!(quadro(&mut b).unwrap(), (0, "{\"v\":1,\"client_id\":\"42\"}".into())); manda(&mut b, 1, "{\"evt\":\"READY\"}"); let (o, t) = quadro(&mut b).unwrap(); assert_eq!(o, 1); assert!(t.contains("\"start\":7") && t.matches('{').count() == t.matches('}').count()); manda(&mut b, 1, "{}"); }); assert!(apresenta(&mut a, "42", 7).is_some()); h.join().unwrap(); }
+}

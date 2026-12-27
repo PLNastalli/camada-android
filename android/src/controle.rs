@@ -1,0 +1,53 @@
+//! Controles pelo evdev (/dev/input), com os mesmos códigos e eixos que o Android entrega ao app.
+use crate::c::*;
+use std::{io::Read, os::{fd::AsRawFd, unix::fs::OpenOptionsExt}, time::Instant};
+extern "C" { fn ioctl(fd: c_int, r: u64, ...) -> c_int; }
+#[derive(Debug, Clone, PartialEq)] pub enum C { Entrou { id: i32, tipo: i32, nome: String, teclas: Vec<i32>, eixos: Vec<i32> }, Saiu(i32), Botao(i32, i32, bool), Eixo(i32, i32, f32, f32, f32) }
+#[derive(Clone, Copy, Default, Debug)] struct Faixa { min: i32, max: i32, folga: i32 }
+/// Posições: X, Y, Z, RZ (analógicos), gatilhos L e R, direcional X e Y.
+struct Pad { id: i32, no: String, f: std::fs::File, troca_xy: bool, mapa: [Option<(usize, Faixa)>; 18], v: [f32; 8], visto: [f32; 8], teclas: Vec<i32> }
+/// Código do Linux -> KeyEvent.KEYCODE_BUTTON_* (mapa Generic.kl do Android; Sony e Nintendo têm X e Y trocados).
+fn tecla(c: u16, troca: bool) -> i32 { match c { 0x130 => 96, 0x131 => 97, 0x132 => 98, 0x133 => if troca { 100 } else { 99 }, 0x134 => if troca { 99 } else { 100 }, 0x135 => 101, 0x136 => 102, 0x137 => 103, 0x138 => 104, 0x139 => 105, 0x13a => 109, 0x13b => 108, 0x13c => 110, 0x13d => 106, 0x13e => 107, 0x220 => 19, 0x221 => 20, 0x222 => 21, 0x223 => 22, _ => 0 } }
+fn norma(v: i32, f: Faixa, gatilho: bool) -> f32 { let t = (f.max as f64 - f.min as f64).max(1.0); let p = (v as f64 - f.min as f64) / t; if gatilho { return p.clamp(0.0, 1.0) as f32 }
+    let x = p * 2.0 - 1.0; if x.abs() <= (f.folga as f64 * 2.0 / t).max(0.01) { 0.0 } else { x.clamp(-1.0, 1.0) as f32 } }
+/// Eixo do Linux -> posição. Sem analógico direito em RX/RY, ele está em Z/RZ e os gatilhos em BRAKE/GAS.
+fn posicao(e: usize, tem_rx: bool) -> Option<usize> { Some(match e { 0 => 0, 1 => 1, 3 => 2, 4 => 3, 2 => if tem_rx { 4 } else { 2 }, 5 => if tem_rx { 5 } else { 3 }, 10 => 4, 9 => 5, 16 => 6, 17 => 7, _ => return None }) }
+fn tipo(nome: &str) -> i32 { let n = nome.to_uppercase(); if n.contains("XBOX") || n.contains("X-BOX") { 3 } else if n.contains("DUALSENSE") || n.contains("PS5") { 2 } else if n.contains("DUALSHOCK") || n.contains("PS4") || n.contains("PLAYSTATION") || n.contains("SONY") { 1 } else { 0 } }
+impl Pad {
+    unsafe fn abrir(no: &str, id: i32) -> Option<(Pad, C)> {
+        let f = std::fs::OpenOptions::new().read(true).custom_flags(0x800).open(no).ok()?; let fd = f.as_raw_fd(); let le = |ev: u64, n: usize| { let mut b = vec![0u8; n]; ioctl(fd, 2 << 30 | (n as u64) << 16 | 0x45 << 8 | (0x20 + ev), b.as_mut_ptr()); b };
+        let k = le(1, 96); let bit = |b: &[u8], i: usize| b.get(i / 8).is_some_and(|x| x >> (i % 8) & 1 != 0); let a = le(3, 8);
+        // BTN_GAMEPAD com analógico; teclados virtuais (ydotool) anunciam todos os botões, inclusive as letras
+        if !bit(&k, 0x130) || bit(&k, 30) || !bit(&a, 0) || !bit(&a, 1) { return None } let mut nb = [0u8; 256]; ioctl(fd, 2 << 30 | 256 << 16 | 0x45 << 8 | 6, nb.as_mut_ptr()); let nome = txt(nb.as_ptr() as S); let mut ids = [0u16; 4]; ioctl(fd, 2 << 30 | 8 << 16 | 0x45 << 8 | 2, ids.as_mut_ptr());
+        let troca_xy = matches!(ids[1], 0x054c | 0x057e); let rx = bit(&a, 3) && bit(&a, 4); let mut mapa = [None; 18]; let mut v = [0f32; 8];
+        for e in 0..18 { if !bit(&a, e) { continue } let Some(p) = posicao(e, rx) else { continue }; let mut i = [0i32; 6]; if ioctl(fd, 2 << 30 | 24 << 16 | 0x45 << 8 | (0x40 + e as u64), i.as_mut_ptr()) < 0 { continue } let fx = Faixa { min: i[1], max: i[2], folga: i[4] }; mapa[e] = Some((p, fx)); v[p] = norma(i[0], fx, p == 4 || p == 5) }
+        let teclas: Vec<i32> = (0x130..=0x223u16).filter(|c| bit(&k, *c as usize)).map(|c| tecla(c, troca_xy)).filter(|c| *c != 0).collect(); let eixos = mapa.iter().flatten().map(|m| [0, 1, 11, 14, 17, 18, 15, 16][m.0]).collect();
+        let e = C::Entrou { id, tipo: tipo(&nome), nome, teclas: teclas.clone(), eixos }; Some((Pad { id, no: no.into(), f, troca_xy, mapa, v, visto: [0.0; 8], teclas }, e))
+    }
+    fn evento(&mut self, t: u16, c: u16, v: i32, o: &mut Vec<C>) { match t {
+        1 if v < 2 => { let k = tecla(c, self.troca_xy); if k != 0 { o.push(C::Botao(self.id, k, v == 1)) } }
+        3 => if let Some(Some((p, f))) = self.mapa.get(c as usize) { self.v[*p] = norma(v, *f, *p == 4 || *p == 5) },
+        0 => self.manda(o), _ => {} } }
+    /// Só os eixos que mudaram. O app inverte o sinal dos verticais.
+    fn manda(&mut self, o: &mut Vec<C>) { let (v, a, id) = (self.v, self.visto, self.id); let m = |i: usize| v[i] != a[i];
+        if m(0) || m(1) { for e in [0, 1] { o.push(C::Eixo(id, e, v[0], -v[1], 0.0)) } } if m(2) || m(3) { for e in [11, 14] { o.push(C::Eixo(id, e, v[2], -v[3], 0.0)) } }
+        for (i, e, s) in [(4, 17, 1.0), (5, 18, 1.0), (6, 15, 1.0), (7, 16, -1.0)] { if m(i) { o.push(C::Eixo(id, e, 0.0, 0.0, v[i] * s)) } } self.visto = v }
+    fn solta(&mut self, o: &mut Vec<C>) { for k in &self.teclas { o.push(C::Botao(self.id, *k, false)) } self.v = [0.0; 8]; self.manda(o) }
+}
+#[derive(Default)] pub struct Controles { pads: Vec<Pad>, visto: Option<Instant>, prox: i32, foco: bool }
+impl Controles {
+    /// Chamada a cada volta do laço principal. Sem foco, os botões não chegam ao jogo.
+    pub unsafe fn ler(&mut self, foco: bool) -> Vec<C> { let mut o = vec![];
+        if self.visto.is_none_or(|t| t.elapsed().as_secs() >= 2) { self.visto = Some(Instant::now()); if let Ok(d) = std::fs::read_dir("/dev/input") { for e in d.flatten() { let n = e.path().to_string_lossy().into_owned(); if !n.contains("/event") || self.pads.iter().any(|p| p.no == n) || self.prox > 1000 { continue }
+            if let Some((p, e)) = Pad::abrir(&n, self.prox + 1) { self.prox += 1; self.pads.push(p); o.push(e) } } } }
+        if self.foco && !foco { for p in &mut self.pads { p.solta(&mut o) } } self.foco = foco;
+        self.pads.retain_mut(|p| { let mut b = [0u8; 24 * 32]; loop { match p.f.read(&mut b) { Ok(n) if n >= 24 => { let mut x = vec![]; for e in b[..n].chunks_exact(24) { p.evento(u16::from_le_bytes([e[16], e[17]]), u16::from_le_bytes([e[18], e[19]]), i32::from_le_bytes(e[20..24].try_into().unwrap()), &mut x) } if foco { o.append(&mut x) } }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true, _ => { o.push(C::Saiu(p.id)); return false } } } }); o }
+}
+#[cfg(test)] mod t { use super::*;
+    fn pad(troca: bool) -> Pad { let s = Faixa { min: -32768, max: 32767, folga: 128 }; let g = Faixa { min: 0, max: 255, folga: 0 }; let h = Faixa { min: -1, max: 1, folga: 0 }; let mut m = [None; 18]; for (e, f) in [(0, s), (1, s), (3, s), (4, s), (2, g), (5, g), (16, h), (17, h)] { m[e] = Some((posicao(e, true).unwrap(), f)) } Pad { id: 1, no: String::new(), f: std::fs::File::open("/dev/null").unwrap(), troca_xy: troca, mapa: m, v: [0.0; 8], visto: [0.0; 8], teclas: vec![96, 97] } }
+    #[test] fn eventos() { let mut o = vec![]; let mut p = pad(false); p.evento(1, 0x130, 1, &mut o); p.evento(1, 0x130, 2, &mut o); p.evento(1, 0x133, 1, &mut o); assert_eq!(o, [C::Botao(1, 96, true), C::Botao(1, 99, true)]); o.clear(); pad(true).evento(1, 0x133, 1, &mut o); assert_eq!(o, [C::Botao(1, 100, true)]); o.clear();
+        p.evento(3, 1, -32768, &mut o); assert!(o.is_empty()); p.evento(0, 0, 0, &mut o); assert_eq!(o, [C::Eixo(1, 0, 0.0, 1.0, 0.0), C::Eixo(1, 1, 0.0, 1.0, 0.0)]); o.clear(); // para cima = +1 no Roblox
+        p.evento(3, 5, 255, &mut o); p.evento(3, 17, -1, &mut o); p.evento(0, 0, 0, &mut o); assert_eq!(o, [C::Eixo(1, 18, 0.0, 0.0, 1.0), C::Eixo(1, 16, 0.0, 0.0, 1.0)]); o.clear(); p.evento(0, 0, 0, &mut o); assert!(o.is_empty());
+        p.solta(&mut o); assert_eq!(o.len(), 6); assert_eq!(norma(100, Faixa { min: -32768, max: 32767, folga: 128 }, false), 0.0); assert_eq!((posicao(2, false), posicao(2, true)), (Some(2), Some(4))); assert_eq!((tipo("Microsoft X-Box 360 pad"), tipo("DualSense Wireless Controller"), tipo("8BitDo")), (3, 2, 0)); }
+}

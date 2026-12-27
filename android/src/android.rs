@@ -35,6 +35,8 @@ unsafe extern "C" fn add_fd(l: *const Looper, fd: c_int, ident: c_int, ev: c_int
     if old.is_some() && epoll_ctl((*l).ep, 3, fd, &e) == 0 { return 1 }
     if epoll_ctl((*l).ep, 1, fd, &e) == 0 { 1 } else { (*l).reqs.lock().unwrap().remove(&fd); -1 }
 }
+/// Acorda o laço principal assim que chega entrada na conexão com a tela, sem esperar o fim da pausa.
+pub unsafe fn vigiar(fd: c_int) { if fd >= 0 { add_fd(for_thread(), fd, 99, 1, None, std::ptr::null_mut()); } }
 unsafe extern "C" fn remove_fd(l: *const Looper, fd: c_int) -> c_int {
     if (*l).reqs.lock().unwrap().remove(&fd).is_none() { return 0 }
     epoll_ctl((*l).ep, 2, fd, &EpEv { ev: 0, data: 0 }); 1

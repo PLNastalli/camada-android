@@ -1,12 +1,12 @@
-//! Janela X11 (funciona também no Wayland, pelo XWayland), carregada com dlopen.
-use crate::{android::WIN, c::*};
+//! Janela do jogo. Este arquivo tem a versão X11 (que também roda no XWayland), carregada com dlopen; a nativa do Wayland fica em wayland.rs.
+use crate::{android::WIN, c::*, wayland as wl};
 use std::sync::{atomic::{AtomicUsize, Ordering::SeqCst}, OnceLock};
 type D = P; type W = c_long;
 macro_rules! x { ($($n:ident($($a:ty),*) -> $r:ty;)*) => {
     #[allow(non_snake_case)] pub struct X { $(pub $n: unsafe extern "C" fn($($a),*) -> $r,)* }
     unsafe fn load() -> Option<X> { let h = dlopen(c"libX11.so.6".as_ptr(), 2); if h.is_null() { return None }
         Some(X { $($n: { let p = dlsym(h, concat!(stringify!($n), "\0").as_ptr() as S); if p.is_null() { return None } std::mem::transmute(p) },)* }) } } }
-x! { XInitThreads() -> c_int; XSetErrorHandler(P) -> P; XOpenDisplay(S) -> D; XDefaultRootWindow(D) -> W; XCreateSimpleWindow(D, W, c_int, c_int, u32, u32, u32, c_long, c_long) -> W;
+x! { XInitThreads() -> c_int; XSetErrorHandler(P) -> P; XOpenDisplay(S) -> D; XDefaultRootWindow(D) -> W; XDefineCursor(D, W, c_long) -> c_int; XUndefineCursor(D, W) -> c_int; XCreateSimpleWindow(D, W, c_int, c_int, u32, u32, u32, c_long, c_long) -> W;
     XStoreName(D, W, S) -> c_int; XSelectInput(D, W, c_long) -> c_int; XMapWindow(D, W) -> c_int; XFlush(D) -> c_int; XPending(D) -> c_int; XNextEvent(D, *mut [i64; 24]) -> c_int;
     XInternAtom(D, S, c_int) -> c_long; XSetWMProtocols(D, W, *mut c_long, c_int) -> c_int; XLookupString(*mut [i64; 24], *mut u8, c_int, *mut c_long, P) -> c_int;
     XWarpPointer(D, W, W, c_int, c_int, u32, u32, c_int, c_int) -> c_int; XGrabPointer(D, W, c_int, u32, c_int, c_int, W, c_long, c_long) -> c_int; XUngrabPointer(D, c_long) -> c_int;
@@ -16,15 +16,22 @@ static LX: OnceLock<X> = OnceLock::new();
 static DPY: AtomicUsize = AtomicUsize::new(0);
 static DEL: AtomicUsize = AtomicUsize::new(0);
 static CUR: AtomicUsize = AtomicUsize::new(0);
+/// Descritor da conexão com o servidor gráfico.
+pub unsafe fn fd() -> c_int { if let Some(f) = wl::fd() { return f } let x = dlopen(c"libX11.so.6".as_ptr(), 2); if x.is_null() || dpy().is_null() { return -1 } let p = dlsym(x, c"XConnectionNumber".as_ptr()); if p.is_null() { return -1 } let f: unsafe extern "C" fn(P) -> c_int = std::mem::transmute(p); f(dpy()) }
 pub fn dpy() -> P { DPY.load(SeqCst) as P }
+/// (wl_display, wl_surface) quando a janela é nativa do Wayland.
+pub fn wayland() -> Option<(P, usize)> { wl::tela() }
 fn wid() -> W { WIN.xid.load(SeqCst) as W }
 #[derive(Debug, Clone, PartialEq)]
-pub enum Ev { Size(i32, i32), Key { down: bool, sym: u32, scan: i32, state: u32, rep: bool, text: String }, Button { down: bool, b: u32, x: i32, y: i32 }, Move(i32, i32), Focus(bool), Close }
+pub enum Ev { Size(i32, i32), Key { down: bool, sym: u32, scan: i32, state: u32, rep: bool, text: String }, Button { down: bool, b: u32, x: i32, y: i32 }, Move(i32, i32), Rel(f32, f32), Focus(bool), Close }
 
 /// Sem isto, qualquer erro do X11 (ex.: ler pixel de janela fora da tela) encerraria o jogo.
 unsafe extern "C" fn erro_x(_: D, e: *const u8) -> c_int { eprintln!("[janela] erro X11 ignorado: código {} pedido {}", *e.add(32), *e.add(33)); 0 }
 
+/// CAMADA_JANELA=x11 ou wayland força um dos dois; sem ela, usa o Wayland nativo quando o ambiente dá suporte completo.
 pub unsafe fn abrir(w: i32, h: i32) -> Result<(), String> {
+    let q = std::env::var("CAMADA_JANELA").unwrap_or_default();
+    if q == "wayland" || (q != "x11" && std::env::var_os("WAYLAND_DISPLAY").is_some()) { match wl::abrir(w, h, q == "wayland") { Ok(()) => return Ok(()), Err(e) if q == "wayland" => return Err(e), Err(e) => println!("[janela] usando X11: {e}") } }
     let x = load().ok_or("libX11.so.6 não encontrada")?; (x.XInitThreads)(); (x.XSetErrorHandler)(erro_x as *const () as P);
     let d = (x.XOpenDisplay)(std::ptr::null()); if d.is_null() { return Err("não consegui abrir o servidor gráfico (DISPLAY)".into()) }
     let win = (x.XCreateSimpleWindow)(d, (x.XDefaultRootWindow)(d), 0, 0, w as u32, h as u32, 0, 0, 0);
@@ -39,8 +46,26 @@ pub unsafe fn abrir(w: i32, h: i32) -> Result<(), String> {
     DPY.store(d as usize, SeqCst); DEL.store(a as usize, SeqCst); WIN.xid.store(win as i32, SeqCst); WIN.w.store(w, SeqCst); WIN.h.store(h, SeqCst);
     let _ = LX.set(x); Ok(())
 }
+/// O Roblox desenha o próprio cursor: o do sistema some dentro da janela assim que o motor começa a desenhar.
+pub unsafe fn mostrar_cursor(on: bool) { if wl::ativo() { return wl::mostrar_cursor(on) } let Some(x) = LX.get() else { return }; if on { (x.XUndefineCursor)(dpy(), wid()); } else { (x.XDefineCursor)(dpy(), wid(), CUR.load(SeqCst) as c_long); } (x.XFlush)(dpy()); }
+/// Mouse sem a aceleração do sistema enquanto a câmera está presa. CAMADA_MOUSE_BRUTO=0 volta ao ponteiro do sistema.
+pub fn quer_bruto() -> bool { static B: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *B.get_or_init(|| std::env::var("CAMADA_MOUSE_BRUTO").map_or(true, |v| v != "0")) }
+struct Xi { op: i32, pega: unsafe extern "C" fn(D, *mut i64) -> c_int, solta: unsafe extern "C" fn(D, *mut i64) }
+/// XInput2: movimento cru do mouse (XI_RawMotion).
+static XI: std::sync::OnceLock<Option<Xi>> = std::sync::OnceLock::new();
+unsafe fn iniciar_bruto() -> Option<Xi> { if !quer_bruto() { return None } let (l, x) = (dlopen(c"libXi.so.6".as_ptr(), 2), dlopen(c"libX11.so.6".as_ptr(), 2)); if l.is_null() || x.is_null() { return None }
+    macro_rules! g { ($l:expr, $n:literal, ($($t:ty),*) -> $r:ty) => {{ let p = dlsym($l, $n.as_ptr()); if p.is_null() { return None } std::mem::transmute::<P, unsafe extern "C" fn($($t),*) -> $r>(p) }} }
+    let (mut op, mut a, mut b) = (0, 0, 0); if g!(x, c"XQueryExtension", (D, S, *mut i32, *mut i32, *mut i32) -> c_int)(dpy(), c"XInputExtension".as_ptr(), &mut op, &mut a, &mut b) == 0 { return None }
+    // 2.0 de propósito: a partir da 2.1 quem prende o ponteiro recebe cada evento cru duas vezes
+    let (mut ma, mut mi) = (2, 0); if g!(l, c"XIQueryVersion", (D, *mut i32, *mut i32) -> c_int)(dpy(), &mut ma, &mut mi) != 0 { return None }
+    #[repr(C)] struct M { dev: i32, n: i32, m: *const u8 } let m = [0u8, 0, 2, 0]; let raiz = g!(x, c"XDefaultRootWindow", (D) -> W)(dpy()); g!(l, c"XISelectEvents", (D, W, *const M, c_int) -> c_int)(dpy(), raiz, &M { dev: 1, n: 4, m: m.as_ptr() }, 1);
+    Some(Xi { op, pega: g!(x, c"XGetEventData", (D, *mut i64) -> c_int), solta: g!(x, c"XFreeEventData", (D, *mut i64) -> ()) }) }
+/// true: com o ponteiro preso, os deslocamentos chegam por Ev::Rel.
+pub fn bruto() -> bool { wl::ativo() || XI.get().is_some_and(|x| x.is_some()) }
+/// Traz a janela para a frente (link aberto pelo navegador). No Wayland o compositor não deixa sem um token.
+pub unsafe fn chamar() { if wl::ativo() { return } let x = dlopen(c"libX11.so.6".as_ptr(), 2); if x.is_null() { return } let p = dlsym(x, c"XRaiseWindow".as_ptr()); if !p.is_null() { let f: unsafe extern "C" fn(D, W) -> c_int = std::mem::transmute(p); f(dpy(), wid()); } }
 /// Prende (ou solta) o ponteiro no centro da janela, para a câmera.
-pub unsafe fn prender(on: bool) { let Some(x) = LX.get() else { return };
+pub unsafe fn prender(on: bool) { if wl::ativo() { return wl::prender(on) } let Some(x) = LX.get() else { return }; if on { XI.get_or_init(|| iniciar_bruto()); }
     if on { (x.XGrabPointer)(dpy(), wid(), 1, 4 | 8 | 64, 1, 1, wid(), CUR.load(SeqCst) as c_long, 0); } else { (x.XUngrabPointer)(dpy(), 0); } (x.XFlush)(dpy()); }
 pub unsafe fn centro() { if let Some(x) = LX.get() { let (w, h) = crate::android::size(); (x.XWarpPointer)(dpy(), 0, wid(), 0, 0, 0, 0, w / 2, h / 2); } }
 /// Caixa de texto em edição. O motor deixa de desenhar o texto enquanto ela tem foco (no Android quem desenha é um campo nativo por cima).
@@ -49,6 +74,7 @@ static SOBRE: std::sync::Mutex<Option<(W, usize)>> = std::sync::Mutex::new(None)
 /// Taxa atual do monitor e as disponíveis na resolução atual, em Hz.
 pub unsafe fn taxas() -> Option<(f32, Vec<f32>)> {
     if let Some(h) = std::env::var("CAMADA_HZ").ok().and_then(|h| h.parse::<f32>().ok()).filter(|h| (15.0..=1000.0).contains(h)) { return Some((h, vec![h])) }
+    if wl::ativo() { return wl::taxa().map(|h| (h, vec![h])) }
     let l = dlopen(c"libXrandr.so.2".as_ptr(), 2); let x = dlopen(c"libX11.so.6".as_ptr(), 2); if l.is_null() || x.is_null() { return None }
     macro_rules! g { ($l:expr, $n:literal, ($($t:ty),*) -> $r:ty) => {{ let p = dlsym($l, $n.as_ptr()); if p.is_null() { return None } std::mem::transmute::<P, unsafe extern "C" fn($($t),*) -> $r>(p) }} }
     let d = dpy(); let raiz = g!(x, c"XDefaultRootWindow", (P) -> usize)(d); let c = g!(l, c"XRRGetScreenInfo", (P, usize) -> P)(d, raiz); if c.is_null() { return None }
@@ -57,26 +83,33 @@ pub unsafe fn taxas() -> Option<(f32, Vec<f32>)> {
     g!(l, c"XRRFreeScreenConfigInfo", (P) -> ())(c); if hz < 15.0 { return None } if v.is_empty() { v.push(hz) } Some((hz, v))
 }
 unsafe fn cairo<T: Copy>(n: &std::ffi::CStr) -> Option<T> { let l = dlopen(c"libcairo.so.2".as_ptr(), 2); if l.is_null() { return None } let p = dlsym(l, n.as_ptr()); (!p.is_null()).then(|| std::mem::transmute_copy(&p)) }
+/// Escreve o texto e o cursor da caixa em `s`. Sem `fundo`, só o texto é pintado.
+unsafe fn desenha(s: P, c: &Caixa, t: &std::ffi::CStr, fundo: Option<usize>) -> Option<()> {
+    type C1 = unsafe extern "C" fn(P); type F2 = unsafe extern "C" fn(P, f64, f64); type F3 = unsafe extern "C" fn(P, f64, f64, f64); let r = cairo::<unsafe extern "C" fn(P) -> P>(c"cairo_create")?(s);
+    let cor = |v: usize| { let k = |n: usize| (v >> n & 255) as f64 / 255.0; if let Some(q) = cairo::<F3>(c"cairo_set_source_rgb") { q(r, k(16), k(8), k(0)) } };
+    cairo::<C1>(c"cairo_push_group")?(r); if let Some(f) = fundo { cor(f); cairo::<C1>(c"cairo_paint")?(r); } cor(c.cor as usize);
+    cairo::<unsafe extern "C" fn(P, S, c_int, c_int)>(c"cairo_select_font_face")?(r, c"sans-serif".as_ptr(), 0, 0); cairo::<unsafe extern "C" fn(P, f64)>(c"cairo_set_font_size")?(r, c.fonte * 0.85);
+    let mut e = [0f64; 6]; cairo::<unsafe extern "C" fn(P, S, *mut [f64; 6])>(c"cairo_text_extents")?(r, t.as_ptr(), &mut e);
+    let x0 = (c.w as f64 - 3.0 - e[4]).min(0.0); let y0 = c.h as f64 / 2.0 + c.fonte * 0.3; cairo::<F2>(c"cairo_move_to")?(r, x0, y0); cairo::<unsafe extern "C" fn(P, S)>(c"cairo_show_text")?(r, t.as_ptr());
+    cairo::<unsafe extern "C" fn(P, f64, f64, f64, f64)>(c"cairo_rectangle")?(r, x0 + e[4] + 1.0, 2.0, 1.0, c.h as f64 - 4.0); cairo::<C1>(c"cairo_fill")?(r);
+    cairo::<C1>(c"cairo_pop_group_to_source")?(r); cairo::<C1>(c"cairo_paint")?(r); cairo::<C1>(c"cairo_destroy")?(r); cairo::<C1>(c"cairo_surface_flush")?(s); cairo::<C1>(c"cairo_surface_destroy")?(s); Some(())
+}
+/// Imagem ARGB de c.w x c.h já zerada (transparente).
+pub unsafe fn desenhar_memoria(m: P, c: &Caixa, t: &std::ffi::CStr) { if let Some(f) = cairo::<unsafe extern "C" fn(P, c_int, c_int, c_int, c_int) -> P>(c"cairo_image_surface_create_for_data") { desenha(f(m, 0, c.w, c.h, c.w * 4), c, t, None); } }
 pub unsafe fn editar(c: Option<&Caixa>, texto: &str) {
+    if wl::ativo() { let (jw, jh) = crate::android::size(); let c = c.filter(|c| c.w > 1 && c.h > 1 && c.x >= 0 && c.y >= 0 && c.x + c.w <= jw && c.y + c.h <= jh); return wl::editar(c, &mostra(c, texto)) }
     let Some(x) = LX.get() else { return }; let mut g = SOBRE.lock().unwrap(); let d = dpy();
     let Some(c) = c else { if let Some((w, _)) = g.take() { (x.XDestroyWindow)(d, w); (x.XFlush)(d); } return };
     let (jw, jh) = crate::android::size(); if c.w < 2 || c.h < 2 || c.x < 0 || c.y < 0 || c.x + c.w > jw || c.y + c.h > jh { return }
     if g.is_none() { // o fundo copia a cor do campo desenhado pelo motor
         let i = (x.XGetImage)(d, wid(), c.x, c.y, 1, 1, !0, 2); let f = if i.is_null() { 0x111214 } else { let p = (x.XGetPixel)(i, 0, 0); (x.XDestroyImage)(i); p } as usize & 0xff_ffff;
         let w = (x.XCreateSimpleWindow)(d, wid(), c.x, c.y, c.w as u32, c.h as u32, 0, 0, f as c_long); (x.XMapWindow)(d, w); *g = Some((w, f)); }
-    let (w, f) = g.unwrap(); let t = if c.senha { "•".repeat(texto.chars().count()) } else { texto.replace('\n', " ") }; let t = std::ffi::CString::new(t.replace('\0', "")).unwrap();
-    let desenho = || -> Option<()> { type C1 = unsafe extern "C" fn(P); type F2 = unsafe extern "C" fn(P, f64, f64); type F3 = unsafe extern "C" fn(P, f64, f64, f64);
-        let s = cairo::<unsafe extern "C" fn(D, W, P, c_int, c_int) -> P>(c"cairo_xlib_surface_create")?(d, w, (x.XDefaultVisual)(d, (x.XDefaultScreen)(d)), c.w, c.h); let r = cairo::<unsafe extern "C" fn(P) -> P>(c"cairo_create")?(s);
-        let cor = |v: usize| { let k = |n: usize| (v >> n & 255) as f64 / 255.0; if let Some(q) = cairo::<F3>(c"cairo_set_source_rgb") { q(r, k(16), k(8), k(0)) } };
-        cairo::<C1>(c"cairo_push_group")?(r); cor(f); cairo::<C1>(c"cairo_paint")?(r); cor(c.cor as usize);
-        cairo::<unsafe extern "C" fn(P, S, c_int, c_int)>(c"cairo_select_font_face")?(r, c"sans-serif".as_ptr(), 0, 0); cairo::<unsafe extern "C" fn(P, f64)>(c"cairo_set_font_size")?(r, c.fonte * 0.85);
-        let mut e = [0f64; 6]; cairo::<unsafe extern "C" fn(P, S, *mut [f64; 6])>(c"cairo_text_extents")?(r, t.as_ptr(), &mut e);
-        let x0 = (c.w as f64 - 3.0 - e[4]).min(0.0); let y0 = c.h as f64 / 2.0 + c.fonte * 0.3; cairo::<F2>(c"cairo_move_to")?(r, x0, y0); cairo::<unsafe extern "C" fn(P, S)>(c"cairo_show_text")?(r, t.as_ptr());
-        cairo::<unsafe extern "C" fn(P, f64, f64, f64, f64)>(c"cairo_rectangle")?(r, x0 + e[4] + 1.0, 2.0, 1.0, c.h as f64 - 4.0); cairo::<C1>(c"cairo_fill")?(r);
-        cairo::<C1>(c"cairo_pop_group_to_source")?(r); cairo::<C1>(c"cairo_paint")?(r); cairo::<C1>(c"cairo_destroy")?(r); cairo::<C1>(c"cairo_surface_destroy")?(s); Some(()) };
-    let _ = desenho(); (x.XFlush)(d);
+    let (w, f) = g.unwrap(); let t = mostra(Some(c), texto);
+    if let Some(n) = cairo::<unsafe extern "C" fn(D, W, P, c_int, c_int) -> P>(c"cairo_xlib_surface_create") { desenha(n(d, w, (x.XDefaultVisual)(d, (x.XDefaultScreen)(d)), c.w, c.h), c, &t, Some(f)); } (x.XFlush)(d);
 }
+fn mostra(c: Option<&Caixa>, t: &str) -> std::ffi::CString { let t = if c.is_some_and(|c| c.senha) { "•".repeat(t.chars().count()) } else { t.replace('\n', " ") }; std::ffi::CString::new(t.replace('\0', "")).unwrap() }
 pub unsafe fn eventos() -> Vec<Ev> {
+    if wl::ativo() { return wl::eventos() }
     let mut v = vec![]; let Some(x) = LX.get() else { return v };
     static mut HELD: [bool; 256] = [false; 256];
     while (x.XPending)(dpy()) > 0 {
@@ -90,6 +123,9 @@ pub unsafe fn eventos() -> Vec<Ev> {
                 v.push(Ev::Key { down: t == 2, sym: sym as u32, scan: scan - 8, state, rep, text }) }
             t @ (4 | 5) => v.push(Ev::Button { down: t == 4, b: i(84) as u32, x: i(64), y: i(68) }),
             6 => { if let Some(Ev::Move(a, b)) = v.last_mut() { *a = i(64); *b = i(68) } else { v.push(Ev::Move(i(64), i(68))) } }
+            35 => if let Some(Some(xi)) = XI.get() { if i(32) == xi.op && (xi.pega)(dpy(), e.as_mut_ptr()) != 0 { if *(e.as_ptr() as *const i32).byte_add(36) == 17 {
+                let r = e[6] as *const u8; let (nm, mk, val) = (*(r.add(64) as *const i32), *(r.add(72) as *const *const u8), *(r.add(88) as *const *const f64)); let tem = |b: i32| b / 8 < nm && *mk.add((b / 8) as usize) >> (b % 8) & 1 != 0;
+                let (a, b) = (if tem(0) { *val } else { 0.0 }, if tem(1) { *val.add(tem(0) as usize) } else { 0.0 }); if let Some(Ev::Rel(x, y)) = v.last_mut() { *x += a as f32; *y += b as f32 } else { v.push(Ev::Rel(a as f32, b as f32)) } } (xi.solta)(dpy(), e.as_mut_ptr()) } },
             t @ (9 | 10) => { HELD = [false; 256]; v.push(Ev::Focus(t == 9)) }
             22 => { let (w, h) = (i(56), i(60)); if (w, h) != crate::android::size() { WIN.w.store(w, SeqCst); WIN.h.store(h, SeqCst); v.push(Ev::Size(w, h)) } }
             33 if e[7] as usize == DEL.load(SeqCst) => v.push(Ev::Close),
@@ -98,3 +134,8 @@ pub unsafe fn eventos() -> Vec<Ev> {
     }
     v
 }
+#[cfg(test)] mod t { use super::*;
+    /// Numa tela virtual (CAMADA_TESTE_TELA=1): com o ponteiro preso, o movimento cru do mouse chega como deslocamento.
+    #[test] fn mouse_bruto() { if std::env::var_os("CAMADA_TESTE_TELA").is_none() { return } unsafe { std::env::set_var("CAMADA_JANELA", "x11"); abrir(640, 480).unwrap(); let esp = || std::thread::sleep(std::time::Duration::from_millis(150)); esp(); eventos(); assert!(!bruto()); prender(true); assert!(bruto()); centro(); esp(); eventos();
+        let l = dlopen(c"libXtst.so.6".as_ptr(), 2); assert!(!l.is_null()); let f: unsafe extern "C" fn(D, c_int, c_int, u64) -> c_int = std::mem::transmute(dlsym(l, c"XTestFakeRelativeMotionEvent".as_ptr()));
+        for _ in 0..3 { f(dpy(), 7, -4, 0); } (LX.get().unwrap().XFlush)(dpy()); esp(); let (mut x, mut y) = (0.0, 0.0); for e in eventos() { if let Ev::Rel(a, b) = e { x += a; y += b } } assert_eq!((x, y), (21.0, -12.0)); prender(false); } } }

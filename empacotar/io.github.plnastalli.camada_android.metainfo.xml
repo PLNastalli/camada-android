@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.plnastalli.camada_android</id>
+  <name>camada-android</name>
+  <summary>Unofficial client that runs the Roblox Android app on Linux</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.plnastalli"><name>PLNastalli</name></developer>
+  <description><p>A compatibility layer written in Rust that runs the official, unmodified Roblox Android app natively on x86-64 Linux. Not affiliated with or endorsed by Roblox Corporation.</p></description>
+  <launchable type="desktop-id">io.github.plnastalli.camada_android.desktop</launchable>
+  <url type="homepage">https://github.com/PLNastalli/camada-android</url>
+  <url type="bugtracker">https://github.com/PLNastalli/camada-android/issues</url>
+  <content_rating type="oars-1.1"><content_attribute id="social-chat">intense</content_attribute><content_attribute id="money-purchasing">intense</content_attribute></content_rating>
+</component>

@@ -2,15 +2,20 @@
 # Instala o camada-android para o seu usuário (sem root) e cria o atalho no menu.
 #   ./instalar.sh             baixa o programa pronto da última versão publicada
 #   ./instalar.sh --compilar  usa o código desta pasta
+#   ./instalar.sh --links     faz os links do Roblox (botão Jogar do site) abrirem aqui
+#   ./instalar.sh --voltar    volta para o programa instalado antes deste
 #   ./instalar.sh --remover   tira o programa e o atalho (mantém o Roblox baixado e a sua sessão)
 set -euo pipefail
 REPO=PLNastalli/camada-android
 BIN="$HOME/.local/bin/camada-android"; D="${XDG_DATA_HOME:-$HOME/.local/share}"; AT="$D/applications/camada-android.desktop"; IC="$D/icons/hicolor/scalable/apps/camada-android.svg"
-if [ "${1:-}" = --remover ]; then rm -f "$BIN" "$AT" "$IC"; echo "Removido. O Roblox baixado e a sua sessão continuam em $D/camada-android (apague essa pasta se quiser)."; exit; fi
+if [ "${1:-}" = --links ]; then xdg-mime default camada-android.desktop x-scheme-handler/roblox x-scheme-handler/roblox-player; echo "Pronto: os links do Roblox abrem no camada-android."; exit; fi
+if [ "${1:-}" = --voltar ]; then [ -x "$BIN.anterior" ] || { echo "Não há programa anterior guardado."; exit 1; }; mv "$BIN" "$BIN.trocando"; mv "$BIN.anterior" "$BIN"; mv "$BIN.trocando" "$BIN.anterior"; echo "Pronto: voltou para o programa anterior."; exit; fi
+if [ "${1:-}" = --remover ]; then rm -f "$BIN" "$BIN.anterior" "$AT" "$IC"; echo "Removido. O Roblox baixado e a sua sessão continuam em $D/camada-android (apague essa pasta se quiser)."; exit; fi
 [ "$(uname -sm)" = "Linux x86_64" ] || { echo "Só funciona em Linux x86-64."; exit 1; }
 command -v curl >/dev/null || { echo "Instale o curl primeiro."; exit 1; }
 falta=(); L="$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null || true)"
 for l in libEGL.so.1 libGLESv2.so.2 libX11.so.6 libXrandr.so.2 libcairo.so.2 libcrypto.so.3 libwebkit2gtk-4.1.so.0 libpulse-simple.so.0; do grep -q "$l" <<<"$L" || falta+=("$l"); done
+command -v bwrap >/dev/null || falta+=("bubblewrap (isolamento)")
 [ ${#falta[@]} = 0 ] || echo "Aviso: não encontrei ${falta[*]}. Veja os pacotes necessários no README."
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 if [ "${1:-}" = --compilar ]; then
@@ -20,6 +25,8 @@ else
   for f in camada-android SHA256SUMS; do curl -fsSL --proto '=https' "$U/$f" -o "$T/$f"; done
   (cd "$T" && sha256sum -c --quiet SHA256SUMS)
 fi
+"$T/camada-android" --ajuda >/dev/null || { echo "O programa novo não abre neste sistema; nada foi trocado."; exit 1; }
+[ -x "$BIN" ] && ! cmp -s "$BIN" "$T/camada-android" && cp -p "$BIN" "$BIN.anterior"
 install -Dm755 "$T/camada-android" "$BIN"
 mkdir -p "$(dirname "$AT")" "$(dirname "$IC")"
 cat > "$IC" <<'S'
@@ -30,7 +37,8 @@ cat > "$AT" <<S
 Type=Application
 Name=Roblox (camada-android)
 Comment=Cliente não oficial: roda o app Android do Roblox no Linux
-Exec="$BIN"
+Exec="$BIN" %u
+MimeType=x-scheme-handler/roblox;x-scheme-handler/roblox-player;
 Icon=camada-android
 Categories=Game;
 Terminal=false

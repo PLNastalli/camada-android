@@ -56,10 +56,21 @@ pub unsafe fn iniciar() {
     *IDS.lock().unwrap() = Some(Ids { url: wv("getUrlKey"), titulo: wv("getTitleKey"), visivel: wv("getIsVisibleKey"), ok: wv("getAvailableKey") });
     bus::responder(&p, &wv("getIsAvailableId"), new("camada/WebDisponivel", K::Obj));
     for (id, c) in [("getOpenWindowId", "camada/WebAbrir"), ("getMutateWindowId", "camada/WebMudar"), ("getCloseWindowId", "camada/WebFechar")] { bus::assinar(&p, &wv(id), new(c, K::Obj)); }
+    for m in PERM { bus::pedidos("PermissionsProtocol", m, new(&format!("camada/Perm{m}"), K::Obj)); }
     bus::pronto(); eprintln!("[web] protocolo de janelas web registrado");
+}
+const PERM: [&str; 5] = ["PermissionsRequest", "HasPermissions", "SupportsPermissions", "ShouldShowPermissionUpsell", "ShouldShowRequestPermissionRationale"];
+/// Resposta aos pedidos de permissão do Android. Microfone: sim, a menos que CAMADA_MICROFONE=0. Câmera, contatos e notificações não existem aqui.
+pub fn permissao(m: &str, p: &[String]) -> String {
+    let lista = |v: &[&String]| v.iter().map(|x| format!("\"{}\"", x.replace(['"', '\\'], ""))).collect::<Vec<_>>().join(",");
+    match m { "SupportsPermissions" => "{\"permissions\":[\"MICROPHONE_ACCESS\",\"LOCAL_NETWORK\",\"WRITE_MEDIA_STORAGE\"]}".into(), "PermissionsRequest" | "HasPermissions" => {
+        let falta: Vec<&String> = p.iter().filter(|x| !match x.as_str() { "MICROPHONE_ACCESS" => crate::sles::microfone(), "LOCAL_NETWORK" | "WRITE_MEDIA_STORAGE" => true, _ => false }).collect();
+        format!("{{\"status\":\"{}\",\"missingPermissions\":[{}]}}", if falta.is_empty() { "AUTHORIZED" } else { "DENIED" }, lista(&falta)) }
+        _ => "{\"upsellStatus\":\"HIDE\",\"hiddenUpsellPermissions\":[]}".into() }
 }
 /// Mensagens do motor; chega em qualquer thread.
 pub fn mensagem(classe: &str, dados: usize) -> Option<String> {
+    if let Some(m) = classe.strip_prefix("camada/Perm").and_then(|m| PERM.into_iter().find(|x| *x == m)) { let v = match json(&text(dados).unwrap_or_default()).get("permissions") { J::L(v) => v.iter().map(|x| x.t().to_string()).collect(), _ => vec![] }; java::pede(Pedido::Permissao(m, v)); return Some(String::new()) }
     let g = IDS.lock().unwrap(); let i = g.as_ref()?; let j = json(&text(dados).unwrap_or_default());
     match classe { "camada/WebDisponivel" => return Some(format!("{{\"{}\":true}}", i.ok)),
         // mudar só mostra, esconde ou renomeia a janela: recarregar a página estragaria uma verificação em andamento
@@ -88,7 +99,7 @@ pub unsafe fn abrir(url: &str, titulo: &str) {
     let url = if url.starts_with('/') { format!("{DOM}{url}") } else { url.to_string() };
     if !permitido(&url) { eprintln!("[web] endereço ignorado: {url}"); return }
     fechar(); let Ok(exe) = std::env::current_exe() else { return };
-    let mut p = match std::process::Command::new(exe).arg("--webview").env("GDK_BACKEND", "x11").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn() { Ok(p) => p, Err(e) => { eprintln!("[web] {e}"); return } };
+    let mut p = match std::process::Command::new(exe).arg("--webview").env("GDK_BACKEND", if crate::janela::wayland().is_some() { "wayland" } else { "x11" }).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn() { Ok(p) => p, Err(e) => { eprintln!("[web] {e}"); return } };
     let (i, o) = (p.stdin.take().unwrap(), p.stdout.take().unwrap()); let id = p.id(); let mut j = Janela { url: url.clone(), p, i };
     // os cookies vão pela entrada padrão, nunca pela linha de comando
     j.manda(&["ua", &java::agent()]); for c in netscape(&crate::app::cookies_get(DOM)).split("; ").filter(|c| !c.is_empty()) { j.manda(&["cookie", DOM, &format!("{c}; Domain=.roblox.com; Path=/; Secure")]); }
@@ -148,5 +159,7 @@ pub unsafe fn processo() -> ! {
 }
 #[cfg(test)] mod t { use super::*;
     #[test] fn json_basico() { let j = json(r#"{"url":"https:\/\/a\u00e9\n","v":true,"o":{"userId":123},"l":[1,"x",null]}"#); assert_eq!((j.get("url").t(), j.get("v"), j.get("o").get("userId").n()), ("https://aé\n", &J::B(true), Some(123))); assert_eq!(json("{\"a\":"), J::Nada); assert_eq!(json(&"[".repeat(9999)), J::Nada); }
+    #[test] fn permissoes() { let p = |m, v: &[&str]| json(&permissao(m, &v.iter().map(|x| x.to_string()).collect::<Vec<_>>())); let j = p("PermissionsRequest", &["MICROPHONE_ACCESS"]); assert_eq!((j.get("status").t(), j.get("missingPermissions")), ("AUTHORIZED", &J::L(vec![])));
+        let j = p("HasPermissions", &["CAMERA_ACCESS", "MICROPHONE_ACCESS"]); assert_eq!((j.get("status").t(), j.get("missingPermissions")), ("DENIED", &J::L(vec![J::T("CAMERA_ACCESS".into())]))); assert_eq!(p("ShouldShowPermissionUpsell", &[]).get("upsellStatus").t(), "HIDE"); }
     #[test] fn enderecos() { for (u, r) in [("https://www.roblox.com/login", true), ("https://roblox.com", true), ("http://www.roblox.com", false), ("https://roblox.com.mal.com/", false), ("https://a@mal.com/.roblox.com", false), ("https://mal.com\\.roblox.com", false), ("https://xroblox.com", false)] { assert_eq!(permitido(u), r, "{u}") } }
     #[test] fn cookies_netscape() { assert_eq!(netscape(".roblox.com\tTRUE\t/\tTRUE\t0\tA\tb=c; #HttpOnly_.roblox.com\tTRUE\t/\tTRUE\t9\tS\tx; .mal.com\tTRUE\t/\tTRUE\t0\tQ\t1; lixo"), "A=b=c; S=x"); } }
