@@ -106,7 +106,7 @@ Everything below can be set in the launcher, without a terminal:
 - **Accounts:** switch from the menu at the top left. Each has its own login and data.
 - **Join:** search for a game, or paste a link (private servers included).
 - **Graphics:** performance, balanced or quality profile, Vulkan or OpenGL, present mode, GPU, monitor and interface scale. Profiles use Roblox's own quality settings.
-- **Game:** rejoin after your internet drops, frame rate in the background (15 FPS by default), GameMode, microphone.
+- **Game:** rejoin after your internet drops, frame rate in the background (30 FPS by default), GameMode, microphone.
 - **Security:** sandbox, and a session encrypted with a key kept in KWallet or GNOME Keyring.
 - **Tools:** update camada-android, update Roblox or go back a version, import preferences from Sober or Cordial (never accounts or fflags), add to Steam.
 
@@ -147,7 +147,7 @@ A plugin is a separate program that receives notices, one JSON line at a time. I
 | `CAMADA_GAMEMODE=0` | don't ask for Feral GameMode |
 | `CAMADA_GPU=name`, `CAMADA_MONITOR=name` | as listed by `--gpus` and `--monitores` |
 | `CAMADA_PERFIL_GRAFICO=…` | `desempenho`, `equilibrado` or `qualidade` |
-| `CAMADA_FPS_FUNDO=30` | frame rate in the background; `0` doesn't limit it |
+| `CAMADA_FPS_FUNDO=15` | frame rate after 3 s in the background (default 30); `0` doesn't limit it |
 | `CAMADA_RECONECTAR=0` | don't rejoin after an internet drop |
 | `CAMADA_CHAVEIRO=1` | encrypt the session with the system keyring |
 | `CAMADA_MEDIDOR=1` | start with the overlay on |
