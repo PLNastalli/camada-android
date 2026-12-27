@@ -139,6 +139,8 @@ pub fn link(t: &str) -> Option<String> {
     if t.starts_with("roblox:") || t.starts_with("roblox-player:") { return Some(t.into()) }
     let r = t.strip_prefix("https://").or(t.strip_prefix("http://")).unwrap_or(t); let (host, r) = r.split_once('/')?; if !matches!(host, "roblox.com" | "www.roblox.com" | "web.roblox.com") { return None }
     let (cam, q) = r.split_once('?').unwrap_or((r, "")); let par = |k: &str| q.split('&').filter_map(|p| p.split_once('=')).find(|p| p.0 == k).map(|p| p.1).filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+    // formato novo dos convites e servidores privados: quem descobre o lugar é o próprio Roblox
+    if cam.trim_end_matches('/').rsplit('/').next().is_some_and(|x| matches!(x, "share" | "share-links")) { return Some(format!("roblox://navigation/share_links?code={}&type={}", par("code")?, par("type")?)) }
     let mut s = cam.split('/').skip_while(|x| *x != "games"); s.next()?; let l = s.next()?.split('#').next()?; if l.is_empty() || !l.bytes().all(|b| b.is_ascii_digit()) { return None }
     let extra = par("privateServerLinkCode").map(|c| format!("&linkCode={c}")).or(par("gameInstanceId").map(|c| format!("&gameInstanceId={c}"))).unwrap_or_default(); Some(abrir(l, extra))
 }
@@ -171,6 +173,7 @@ mod t {
     #[test] fn links() {
         assert_eq!(link("https://www.roblox.com/games/6884319169/MIC-UP").unwrap(), "roblox://experiences/start?placeId=6884319169");
         assert_eq!(link("https://www.roblox.com/pt/games/123?privateServerLinkCode=ab-9").unwrap(), "roblox://experiences/start?placeId=123&linkCode=ab-9");
+        assert_eq!(link("https://www.roblox.com/share?code=a1b2&type=Server").unwrap(), "roblox://navigation/share_links?code=a1b2&type=Server"); assert!(link("https://www.roblox.com/share?type=Server").is_none());
         assert_eq!(link("6884319169").unwrap(), "roblox://experiences/start?placeId=6884319169"); assert!(link("brookhaven").is_none()); assert!(link("https://evil.com/games/1").is_none()); assert!(link("https://www.roblox.com/games/1;x").is_none());
     }
     #[test] fn novidades() { for (t, n) in [("", None), ("v0.4.0", Some(Novidade::Saiu("v0.4.0".into()))), ("trocado v0.4.0", Some(Novidade::Pronta("v0.4.0".into()))), ("espera v0.4.0\n", Some(Novidade::Espera("v0.4.0".into())))] { assert_eq!(novidade(t), n, "{t}") } }
