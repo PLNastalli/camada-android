@@ -15,3 +15,11 @@ pub fn graficos(xml: &str, perfil: &str) -> Option<String> { let (modo, nivel) =
 #[cfg(test)] mod t { use super::*;
     #[test] fn ajustes() { assert_eq!(ler("graficos=opengl\n lixo\nescala = 1.5\ngpu=auto\ndesconhecido=1\nmedidor="), [("CAMADA_GRAFICOS", "opengl".to_string()), ("CAMADA_ESCALA", "1.5".to_string())]);
         let x = "<token name=\"SavedQualityLevel\">0</token><token name=\"GraphicsOptimizationMode\">1</token>"; assert_eq!(graficos(x, "desempenho").unwrap(), "<token name=\"SavedQualityLevel\">2</token><token name=\"GraphicsOptimizationMode\">0</token>"); assert_eq!(graficos(x, "equilibrado").unwrap(), x); assert!(graficos(x, "manual").is_none()); assert!(graficos("<a/>", "qualidade").is_none()); } }
+
+#[test]
+fn fps_e_qualidade() {
+    assert_eq!(ler("fps=240\nfps_fundo=15"), [("CAMADA_FPS", "240".into()), ("CAMADA_FPS_FUNDO", "15".into())]);
+    let xml = r#"<token name="SavedQualityLevel">0</token>"#;
+    assert_eq!(graficos(xml, "qualidade"), Some(xml.replace(">0<", ">10<")));
+    assert_eq!(ler(" gpu =nvidia")[0].1, "nvidia");
+}

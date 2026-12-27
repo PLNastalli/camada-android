@@ -16,27 +16,127 @@ fn alvo(valor: &str) -> Option<u32> {
     valor.parse::<u32>().ok().filter(|n| matches!(*n, 30 | 60 | 90 | 120 | 144 | 165 | 180 | 240))
 }
 
-// Não serializa novamente o restante do documento. Só aceita um campo numérico
-// simples (texto ou inteiro) ou insere a chave ausente no objeto de configurações.
-fn ajustar(doc: &str, fps: u32) -> Option<String> {
-    const CHAVE: &str = "\"DFIntTaskSchedulerTargetFps\"";
-    let (_, resto) = doc.split_once("\"applicationSettings\"")?;
-    let corpo = resto.trim_start().strip_prefix(':')?.trim_start().strip_prefix('{')?.trim_start();
-    if !corpo.starts_with(['"', '}']) || !doc.trim_end().ends_with('}') || doc.contains('\0') { return None }
-    let mut novo = doc.to_owned();
-    if let Some((_, depois)) = corpo.split_once(CHAVE) {
-        if depois.contains(CHAVE) { return None }
-        let valor = depois.trim_start().strip_prefix(':')?.trim_start();
-        let fim = valor.find([',', '}'])?;
-        let antigo = valor[..fim].trim_end();
-        let numero = antigo.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(antigo);
-        numero.parse::<i64>().ok()?;
-        let i = doc.len() - valor.len();
-        novo.replace_range(i..i+antigo.len(), &format!("\"{fps}\""));
-    } else {
-        let virgula = if corpo.starts_with('}') { "" } else { "," };
-        novo.insert_str(doc.len()-corpo.len(), &format!("{CHAVE}:\"{fps}\"{virgula}"));
+// Percorre o JSON sem reserializar números ou strings de outros ajustes.
+// Guarda apenas os limites do valor selecionado, em bytes do documento original.
+struct Json<'a> {
+    bytes: &'a [u8],
+    i: usize,
+    troca: Option<(usize, usize, String)>,
+}
+
+impl Json<'_> {
+    fn tem(&mut self, c: u8) -> bool {
+        if self.bytes.get(self.i) != Some(&c) { return false }
+        self.i += 1;
+        true
     }
+
+    fn espacos(&mut self) {
+        while matches!(self.bytes.get(self.i), Some(b' ' | b'\n' | b'\r' | b'\t')) { self.i += 1 }
+    }
+
+    // As duas chaves procuradas são ASCII. Compare também escapes \u00XX.
+    fn texto(&mut self, chave: &[u8]) -> Option<bool> {
+        if !self.tem(b'"') { return None }
+        let mut iguais = true;
+        let mut j = 0;
+        loop {
+            let b = *self.bytes.get(self.i)?;
+            self.i += 1;
+            let codigo = match b {
+                b'"' => return Some(iguais && j == chave.len()),
+                0..=31 => return None,
+                b'\\' if self.tem(b'u') => {
+                    let hex = self.bytes.get(self.i..self.i+4)?;
+                    if !hex.iter().all(u8::is_ascii_hexdigit) { return None }
+                    self.i += 4;
+                    u16::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?
+                }
+                b'\\' => {
+                    if !b"\"\\/bfnrt".contains(self.bytes.get(self.i)?) { return None }
+                    self.i += 1;
+                    0
+                }
+                _ => u16::from(b),
+            };
+            iguais &= chave.get(j).copied().map(u16::from) == Some(codigo);
+            j += 1;
+        }
+    }
+
+    fn digitos(&mut self) -> Option<()> {
+        let inicio = self.i;
+        while self.bytes.get(self.i).is_some_and(u8::is_ascii_digit) { self.i += 1 }
+        (self.i > inicio).then_some(())
+    }
+
+    fn valor(&mut self, nivel: usize, ajustes: bool, fps: u32) -> Option<()> {
+        const CHAVE: &str = "DFIntTaskSchedulerTargetFps";
+        if nivel > 64 { return None }
+        self.espacos();
+        let objeto = self.tem(b'{');
+        if (nivel == 0 || ajustes) && !objeto { return None }
+        if objeto || self.tem(b'[') {
+            let fim = if objeto { b'}' } else { b']' };
+            let inicio = self.i;
+            let mut encontrou = false;
+            self.espacos();
+            let vazio = self.tem(fim);
+            if !vazio {
+                loop {
+                    let mut alvo = false;
+                    if objeto {
+                        self.espacos();
+                        let k = if ajustes { CHAVE } else { "applicationSettings" };
+                        alvo = self.texto(k.as_bytes())? && (nivel == 0 || ajustes);
+                        if alvo && encontrou { return None }
+                        encontrou |= alvo;
+                        self.espacos();
+                        if !self.tem(b':') { return None }
+                    }
+                    self.espacos();
+                    let pos = self.i;
+                    self.valor(nivel+1, alvo && nivel == 0, fps)?;
+                    if alvo && ajustes {
+                        let v = std::str::from_utf8(&self.bytes[pos..self.i]).ok()?;
+                        let numero = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(v);
+                        numero.parse::<i64>().ok()?;
+                        self.troca = Some((pos, self.i, format!("\"{fps}\"")));
+                    }
+                    self.espacos();
+                    if self.tem(fim) { break }
+                    if !self.tem(b',') { return None }
+                }
+            }
+            if ajustes && !encontrou {
+                let virgula = if vazio { "" } else { "," };
+                self.troca = Some((inicio, inicio, format!("\"{CHAVE}\":\"{fps}\"{virgula}")));
+            }
+        } else if self.bytes.get(self.i) == Some(&b'"') {
+            self.texto(b"")?;
+        } else if let Some(p) = ["true", "false", "null"].iter().find(|s| self.bytes[self.i..].starts_with(s.as_bytes())) {
+            self.i += p.len();
+        } else {
+            self.tem(b'-');
+            if !self.tem(b'0') { self.digitos()? }
+            if self.tem(b'.') { self.digitos()? }
+            if self.tem(b'e') || self.tem(b'E') {
+                if !self.tem(b'+') { self.tem(b'-'); }
+                self.digitos()?;
+            }
+        }
+        Some(())
+    }
+}
+
+fn ajustar(doc: &str, fps: u32) -> Option<String> {
+    let mut json = Json { bytes: doc.as_bytes(), i: 0, troca: None };
+    json.valor(0, false, fps)?;
+    json.espacos();
+    if json.i != doc.len() { return None }
+    let (inicio, fim, valor) = json.troca?;
+    let mut novo = doc.to_owned();
+    novo.replace_range(inicio..fim, &valor);
     Some(novo)
 }
 
@@ -67,8 +167,16 @@ pub struct Meta {
 
 impl Meta {
     pub fn nova() -> Option<Self> {
-        let fps = alvo(&std::env::var("CAMADA_FPS").unwrap_or_else(|_| "240".into()))?;
+        Self::configurar(std::env::var("CAMADA_FPS").ok())
+    }
+
+    fn configurar(valor: Option<String>) -> Option<Self> {
+        let fps = alvo(valor.as_deref().unwrap_or("240"))?;
         Some(Self { fps, resposta: None, ultima: None })
+    }
+
+    fn aguardar(&self) -> bool {
+        self.ultima.is_some_and(|t| t.elapsed() < Duration::from_secs(15))
     }
 
     // Uma consulta por vez, fora do laço gráfico. Nunca reaplica uma cópia antiga do CDN.
@@ -82,7 +190,7 @@ impl Meta {
             if doc.is_none() { eprintln!("[fps] CDN ou libzstd indisponível, mantendo ajustes do jogo"); }
             return doc;
         }
-        if self.ultima.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) { return None }
+        if self.aguardar() { return None }
         if !ATUALIZOU.swap(false, Ordering::Relaxed) && self.ultima.is_some() { return None }
         self.ultima = Some(Instant::now());
         let (tx, rx) = mpsc::channel();
@@ -108,4 +216,44 @@ mod testes {
                    r#"{"applicationSettings":{"DFIntTaskSchedulerTargetFps":"120"}}"#);
         assert!(ajustar("{}", 240).is_none());
     }
+}
+
+#[cfg(test)] mod audit {
+use super::*;
+#[test] fn fps_outside_settings() {
+ let doc=r#"{"applicationSettings":{"x":1},"metadata":{"DFIntTaskSchedulerTargetFps":"60"}}"#;
+ let out=ajustar(doc,240).unwrap();
+ assert!(out.contains(r#""metadata":{"DFIntTaskSchedulerTargetFps":"60"}"#),"{out}");
+}
+#[test] fn fps_malformed_json() {
+ assert!(ajustar(r#"{"applicationSettings":{"x":1}"#,240).is_none());
+}
+#[test]
+fn limites_e_atualizacao() {
+    for n in [30, 60, 90, 120, 144, 165, 180, 240] {
+        assert_eq!(alvo(&n.to_string()), Some(n));
+    }
+    let mut m = Meta::configurar(None).unwrap();
+    assert_eq!(m.fps, 240);
+    assert!(Meta::configurar(Some("0".into())).is_none());
+    m.ultima = Some(Instant::now());
+    assert!(m.aguardar());
+    registro("[FLog::DynamicFastVariableReloader] DynamicFastVariableReloader finished flag fetch");
+    assert!(ATUALIZOU.swap(false, Ordering::Relaxed));
+}
+#[test]
+fn estrutura_json() {
+    for invalido in [
+        r#"{"applicationSettings":{},"applicationSettings":{}}"#,
+        r#"{"applicationSettings":{"DFIntTaskSchedulerTargetFps":1,"DFIntTaskSchedulerTargetFps":2}}"#,
+        r#"{"applicationSettings":{"DFIntTaskSchedulerTargetFps":"abc"}}"#,
+        r#"{"applicationSettings":{},"x":01}"#,
+        r#"{"applicationSettings":{"x":1,}}"#,
+        r#"{"applicationSettings":{}}{}"#,
+        r#"{"applicationSettings":{"x":"\q"}}"#,
+        r#"{"applicationSettings":[]}"#,
+    ] { assert!(ajustar(invalido, 240).is_none(), "{invalido}"); }
+    let doc = r#"{"applicationSettings":{"DFIntTaskSchedulerTargetFp\u0073":60,"n":[null,false,true,-1.2e+3,"é\"}"]}}"#;
+    assert_eq!(ajustar(doc, 120).unwrap(), doc.replace(":60,", ":\"120\","));
+}
 }

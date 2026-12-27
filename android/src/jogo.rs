@@ -19,7 +19,7 @@ fn anotar(e: &mut Est, fim: bool) { if let Some((l, t)) = e.lugar { let s = t.el
 pub fn salvar() { if let Some(e) = E.lock().unwrap().as_mut() { anotar(e, false) } }
 fn anotar_lugar(l: u64, s: u64) { let Some(d) = crate::java::DIRS.get() else { return }; let p = format!("{}/recentes", d.data); let a = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |x| x.as_secs()); let _ = std::fs::write(&p, somar(&std::fs::read_to_string(&p).unwrap_or_default(), l, s, a)); }
 /// Linhas "lugar última-vez segundos", mais recente primeiro, no máximo 30. Fica só no computador.
-pub fn somar(t: &str, l: u64, s: u64, agora: u64) -> String { let mut v: Vec<[u64; 3]> = t.lines().filter_map(|x| { let mut p = x.split(' ').map(|y| y.parse().ok()); Some([p.next()??, p.next()??, p.next()??]) }).collect(); let ja = v.iter().find(|x| x[0] == l).map_or(0, |x| x[2]); v.retain(|x| x[0] != l); v.insert(0, [l, agora, ja + s]); v.truncate(30); v.iter().map(|x| format!("{} {} {}\n", x[0], x[1], x[2])).collect() }
+pub fn somar(t: &str, l: u64, s: u64, agora: u64) -> String { let mut v: Vec<[u64; 3]> = t.lines().filter_map(|x| { let mut p = x.split(' ').map(|y| y.parse().ok()); Some([p.next()??, p.next()??, p.next()??]) }).collect(); let ja = v.iter().find(|x| x[0] == l).map_or(0, |x| x[2]); v.retain(|x| x[0] != l); v.insert(0, [l, agora, ja.saturating_add(s)]); v.truncate(30); v.iter().map(|x| format!("{} {} {}\n", x[0], x[1], x[2])).collect() }
 fn testar() -> Option<u64> { let a = ("www.roblox.com", 443).to_socket_addrs().ok()?.next()?; let t = Instant::now(); TcpStream::connect_timeout(&a, Duration::from_secs(3)).ok()?; Some(t.elapsed().as_millis() as u64) }
 /// Só volta ao jogo se a internet deste computador caiu mesmo: expulsão, servidor fechado ou inatividade não contam.
 fn deve_voltar(caiu: Instant, sem_rede: Option<Instant>, agora: Instant, voltas: usize) -> bool { voltas < 3 && agora.duration_since(caiu) < Duration::from_secs(600) && sem_rede.is_some_and(|r| r + Duration::from_secs(90) > caiu) }
@@ -40,3 +40,26 @@ pub fn ritmo() { static L: std::sync::OnceLock<u64> = std::sync::OnceLock::new()
     #[test] fn mensagens() { assert_eq!(entender("2026-12-27T14:16:10Z,61.1,49,6 [FLog::Output] ! Joining game 'ab-12' place 6884319169 at 10.0.0.1"), Some(Aviso::Entrou(6884319169))); assert_eq!(entender("[FLog::Network] Lost connection with reason : x"), Some(Aviso::Caiu)); assert_eq!(entender("[FLog::Network] Sending disconnect with reason: 285"), Some(Aviso::Saiu)); assert_eq!(entender("! Joining game 'a' place 1 at"), None);
         let t = somar(&somar(&somar("", 1, 0, 10), 2, 5, 20), 1, 60, 30); assert_eq!(t, "1 30 60\n2 20 5\n"); }
     #[test] fn volta_so_por_queda() { let a = Instant::now(); let s = Duration::from_secs; let c = a + s(100); assert!(deve_voltar(c, Some(a + s(80)), c + s(60), 0)); assert!(!deve_voltar(c, None, c + s(9), 0)); assert!(!deve_voltar(c, Some(a + s(1)), c + s(9), 0)); assert!(!deve_voltar(c, Some(a + s(80)), c + s(9), 3)); assert!(!deve_voltar(c, Some(a + s(80)), c + s(700), 0)); } }
+
+#[cfg(test)] mod audit {
+use super::*;
+#[test]
+fn historico() {
+    assert_eq!(somar("1 42 18446744073709551615",1,1,43), "1 43 18446744073709551615\n");
+    assert_eq!(somar("1 42 10",1,3,43), "1 43 13\n");
+    let mut t = String::new();
+    for i in 1..=31 { t = somar(&t, i, 1, i); }
+    assert_eq!(t.lines().count(), 30);
+    assert_eq!(t.lines().last(), Some("2 2 1"));
+}
+#[test]
+fn limites_reconexao() {
+    for m in ["ID_CONNECTION_LOST", "Connection lost"] {
+        assert_eq!(entender(&format!("[FLog::Network] {m}")), Some(Aviso::Caiu));
+    }
+    let t = Instant::now();
+    let c = t + Duration::from_secs(89);
+    assert!(deve_voltar(c, Some(t), c + Duration::from_secs(599), 2));
+    assert!(!deve_voltar(c, Some(t), c + Duration::from_secs(600), 2));
+}
+}

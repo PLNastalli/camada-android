@@ -2,7 +2,7 @@
 //! a chave é lida antes do isolamento e entregue por um cano, nunca por variável ou linha de comando.
 use crate::c::*;
 use std::{io::{Read, Write}, os::fd::{FromRawFd, IntoRawFd}, sync::Mutex};
-extern "C" { fn pipe(f: *mut [c_int; 2]) -> c_int; }
+extern "C" { fn pipe(f: *mut c_int) -> c_int; }
 pub const MARCA: &[u8] = b"CAMADA-CIFRADO-1\n";
 static CHAVE: Mutex<Option<[u8; 32]>> = Mutex::new(None);
 fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
@@ -18,7 +18,7 @@ unsafe fn buscar(criar: bool) -> Result<[u8; 32], String> { let l = dlopen(c"lib
 /// Antes do isolamento. Sem chaveiro, a sessão fica como antes: um arquivo que só o usuário lê. Se ela já está cifrada e a chave não veio, para aqui: seguir em frente gravaria por cima dela.
 pub fn preparar(dados: &std::path::Path) { let cif = std::fs::read(dados.join("cookies")).is_ok_and(|c| c.starts_with(MARCA)); let quer = crate::ajustes::ligado("CAMADA_CHAVEIRO", false); if !quer && !cif { return } let sai = |e: &str| -> ! { eprintln!("erro: a sessão está cifrada e o chaveiro do sistema não abriu ({e}). Desbloqueie o chaveiro e tente de novo, ou saia da conta no launcher para entrar outra vez"); std::process::exit(1) };
     if std::env::var("DBUS_SESSION_BUS_ADDRESS").is_ok_and(|v| v.starts_with("disabled")) { if cif { sai("sem D-Bus") } println!("[chaveiro] sem D-Bus: a sessão não será cifrada"); return }
-    match unsafe { buscar(!cif) } { Ok(k) => unsafe { let mut f = [0; 2]; if pipe(&mut f) == 0 { let mut w = std::fs::File::from_raw_fd(f[1]); let _ = w.write_all(&k); drop(w); std::env::set_var("CAMADA_CHAVE_FD", f[0].to_string()); println!("[chaveiro] ativo") } }, Err(e) => { if cif { sai(&e) } println!("[chaveiro] indisponível: {e}") } } }
+    match unsafe { buscar(!cif) } { Ok(k) => unsafe { let mut f = [0; 2]; if pipe(f.as_mut_ptr()) == 0 { let mut w = std::fs::File::from_raw_fd(f[1]); let _ = w.write_all(&k); drop(w); std::env::set_var("CAMADA_CHAVE_FD", f[0].to_string()); println!("[chaveiro] ativo") } }, Err(e) => { if cif { sai(&e) } println!("[chaveiro] indisponível: {e}") } } }
 pub fn ligar() { let Some(f) = std::env::var("CAMADA_CHAVE_FD").ok().and_then(|f| f.parse::<c_int>().ok()).filter(|f| *f > 2) else { return }; std::env::remove_var("CAMADA_CHAVE_FD"); let mut k = [0; 32]; let mut a = unsafe { std::fs::File::from_raw_fd(f) }; if a.read_exact(&mut k).is_ok() { *CHAVE.lock().unwrap() = Some(k) } let _ = unsafe { libc_close(a.into_raw_fd()) }; }
 extern "C" { #[link_name = "close"] fn libc_close(f: c_int) -> c_int; }
 pub fn fechar(t: &str) -> Vec<u8> { let k = *CHAVE.lock().unwrap(); match k { Some(k) if crate::ajustes::ligado("CAMADA_CHAVEIRO", false) => crate::pacote::cifrar(&k, t.as_bytes()).map(|c| [MARCA, &c].concat()).unwrap_or_else(|_| t.as_bytes().to_vec()), _ => t.as_bytes().to_vec() } }
