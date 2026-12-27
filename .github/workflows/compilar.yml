@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-22.04 # glibc antiga: o programa roda em distribuições de 2022 em diante
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 libxi6 bubblewrap libvulkan1 mesa-vulkan-drivers libcairo2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 libxi6 bubblewrap libvulkan1 mesa-vulkan-drivers libcairo2 ffmpeg
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: for f in *.sh empacotar/*.sh; do bash -n "$f"; done
       - run: ./compilar.sh testar

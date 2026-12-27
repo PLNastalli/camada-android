@@ -67,6 +67,7 @@ You also need your graphics driver's Vulkan package. `camada-android --conferir`
 | Encrypted session (off by default) | Tested against a simulated keyring only |
 | Importing from Sober/Cordial, Steam shortcut | Tested with sample files only |
 | Gallery of screenshots and recordings, system notices, copying and sharing links | Tested in a virtual display and against a test notification service. Drag a capture out of the launcher to share it (Wayland) |
+| Videos inside games and Roblox's own clip recording | H.264, H.265 and AAC go through the system's `ffmpeg`, tested there and back. Not yet seen inside Roblox |
 | Buying Robux | There is no Google store here and none is imitated: the button opens Roblox's own page in your browser, and the game is told that nothing was bought |
 | Several accounts at once, plugins, GameMode | Tested with two instances side by side |
 | Touchscreen: several fingers, tap, long press, pan, pinch and rotate | Implemented on Wayland and X11, never tried on a real screen |
@@ -81,7 +82,7 @@ CI also checks that the program finds its libraries on Ubuntu, Debian, Fedora an
 
 - Experimental frame target in the launcher's performance settings. Choose Game (Jogo) or set `CAMADA_FPS=0` to disable. The default is 240. After the first frame and on settings refresh, the runtime requests GoogleAndroidApp settings from Roblox via curl, decompresses with libzstd.so.1 and sets only `DFIntTaskSchedulerTargetFps` through nativeInitClientSettings. Inspired by [Cordial](https://github.com/luohoa97/cordial). The Android client may still cap at 60. Restart and check actual FPS with F8.
 - No ARM64: the loader is x86-64 only, and there is no ARM hardware to test on. No HDR: the Android engine draws in SDR.
-- No VR, camera or face tracking, and no video decoding or clip recording of Roblox's own. The refresh rate is read once, at startup, from one monitor.
+- No VR: Roblox only ships it in its Quest app, and the phone app this project runs never creates a VR device. No camera or face tracking. The refresh rate is read once, at startup, from one monitor.
 - The text cursor always stays at the end of the field.
 - A new Roblox version can break things until camada-android is updated.
 
@@ -193,6 +194,12 @@ A plugin is a separate program that receives notices, one JSON line at a time. I
 | `CAMADA_HZ=144` | report another refresh rate |
 | `CAMADA_MOUSE_BRUTO=0` | keep the system's mouse acceleration in the camera |
 | `CAMADA_MICROFONE=0` | the game only gets silence |
+| `CAMADA_SAIDA=name`, `CAMADA_ENTRADA=name` | sound output and microphone, as listed by `--sons` |
+| `CAMADA_VIBRACAO=0` | no controller vibration |
+| `CAMADA_MOVIMENTO=1` | give the game the motion sensor (experimental) |
+| `CAMADA_IME=0` | no input method in text boxes |
+| `CAMADA_AVISOS=0` | no system notices |
+| `CAMADA_VIDEO=0` | don't offer video decoding and encoding to Roblox |
 | `CAMADA_AUDIO=audiotrack` | old sound output, playback only (no microphone) |
 | `CAMADA_MUDO=1` | no sound |
 | `CAMADA_DISCORD_ID=…` | show "playing" on Discord, using your own Discord application ID |

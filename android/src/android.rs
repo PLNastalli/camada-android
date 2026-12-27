@@ -113,15 +113,8 @@ unsafe extern "C" fn w_from(_: P, s: P) -> *const Win { if s.is_null() { std::pt
 unsafe extern "C" fn w_w(w: *const Win) -> c_int { (*w).w.load(SeqCst) }
 unsafe extern "C" fn w_h(w: *const Win) -> c_int { (*w).h.load(SeqCst) }
 
-// Vídeo e câmera não existem aqui: criar devolve nulo, e o resto devolve erro.
-unsafe extern "C" fn nulo() -> usize { 0 }
-unsafe extern "C" fn erro() -> isize { -10000 }
-
 pub fn get(n: &str) -> Option<usize> {
     macro_rules! t { ($($k:literal => $v:expr),* $(,)?) => { match n { $($k => $v as *const () as usize,)* _ => {
-        if n.starts_with("AMedia") || n.starts_with("AImage") || n.starts_with("AHardwareBuffer") {
-            let null = ["_new", "create", "getBuffer", "getInputBuffer", "getOutputBuffer", "getOutputFormat", "toString", "_getInt32"].iter().any(|x| n.contains(x)) && !n.starts_with("AImage");
-            return Some(if null { nulo as *const () as usize } else { erro as *const () as usize }) }
         return None } } } }
     Some(t! {
         "ALooper_prepare" => prepare, "ALooper_forThread" => for_thread, "ALooper_acquire" => acquire, "ALooper_release" => release, "ALooper_wake" => wake,

@@ -31,6 +31,7 @@
 | `egl.rs`, `vulkan.rs` | connect the engine's graphics to the real window |
 | `sles.rs`, `som.rs` | sound output and microphone on PulseAudio/PipeWire, and the list of devices |
 | `web.rs` | session, permissions, and web windows (WebKitGTK in a separate process) |
+| `midia.rs` | `AMediaCodec` and `AMediaFormat` over the system's ffmpeg, in a separate process: H.264, H.265 and AAC decoding, H.264 and AAC encoding |
 | `ajuda.rs` | small helper outside the sandbox: system notices, the official Robux page and the captures folder. It only accepts a fixed list of requests, with texts and addresses of its own |
 | `partilha.rs` | copying, sharing and "save to album", which on Android the app does for the engine |
 | `plugins.rs` | plugin permissions, sandbox and notices |
@@ -52,6 +53,7 @@
 - **Shader cache:** the driver's cache is kept in `dados/cache-gpu`, so it survives the sandbox and updates.
 - **Input:** the main loop wakes up as soon as the display server sends something.
 - **Sound devices.** The driver list in Roblox's menu comes from the audio library inside the engine, which on Android always reports one input and one output with fixed names. Changing it would mean patching the engine's memory, so the choice lives in the launcher. The launcher tells an open game through its socket, and the streams are opened again on the new device. If the device goes away the sound follows the system's default, and it goes back when the device returns.
+- **Video.** Only the formats Roblox has to ask the system for are offered. Frames are handed over in plain memory: a decoder asked to draw on a surface refuses, and so do `AImageReader` and `AHardwareBuffer`. Each codec is one ffmpeg process fed through pipes, so the engine sees the usual buffer queue, and timestamps are matched by display order.
 - **Purchases.** The engine's request for a Google Play purchase is answered with "not finished", and Roblox's own Robux page opens in the browser.
 - **Input methods** are only on while a text box is open, and never for passwords on X11: `zwp_text_input_v3` on Wayland, XIM on X11 when `XMODIFIERS` names one. Text being composed is drawn in the box, and the engine gets the finished text. `CAMADA_IME=0` turns it off.
 - **Links** from the website carry a login ticket. It is discarded, and the session already open here is used.

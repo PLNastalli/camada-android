@@ -1,5 +1,5 @@
 #![allow(static_mut_refs)]
-mod ajuda; mod ajustes; mod android; mod app; mod atualiza; mod bionic; mod c; mod captura; mod chaveiro; mod controle; mod egl; mod elf; mod fps; mod gestos; mod icone; mod integra; mod janela; mod java; mod jni; mod jogo; mod links; mod pacote; mod painel; mod partilha; mod plugins; mod protecao; mod prova; mod quadro; mod sandbox; mod sensores; mod sles; mod som; mod vibra; mod vulkan; mod wayland; mod web;
+mod ajuda; mod ajustes; mod android; mod app; mod atualiza; mod bionic; mod c; mod captura; mod chaveiro; mod controle; mod egl; mod elf; mod fps; mod gestos; mod icone; mod integra; mod janela; mod java; mod jni; mod jogo; mod links; mod midia; mod pacote; mod painel; mod partilha; mod plugins; mod protecao; mod prova; mod quadro; mod sandbox; mod sensores; mod sles; mod som; mod vibra; mod vulkan; mod wayland; mod web;
 pub fn verbose() -> bool { static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var_os("CAMADA_LOG").is_some()) }
 use c::*;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -8,7 +8,7 @@ std::arch::global_asm!(".globl _start", "_start:", "xor ebp, ebp", "mov r9, rdx"
 
 static STAGE: AtomicUsize = AtomicUsize::new(0);
 pub fn resolve(n: &str) -> Option<usize> { unsafe {
-    android::get(n).or_else(|| egl::get(n)).or_else(|| vulkan::get(n)).or_else(|| sles::get(n)).or_else(|| bionic::get(n)).or_else(|| {
+    android::get(n).or_else(|| midia::get(n)).or_else(|| egl::get(n)).or_else(|| vulkan::get(n)).or_else(|| sles::get(n)).or_else(|| bionic::get(n)).or_else(|| {
         let l = if n.starts_with("egl") { c"libEGL.so.1" } else if n.starts_with("gl") { c"libGLESv2.so.2" } else { return None };
         let h = dlopen(l.as_ptr(), 2); if h.is_null() { return None }
         let s = std::ffi::CString::new(n).ok()?; let p = dlsym(h, s.as_ptr()) as usize; (p != 0).then_some(p)
