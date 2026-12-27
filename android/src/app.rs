@@ -3,8 +3,8 @@ use crate::{android, web, c::*, elf, janela::{self, Ev}, java::{self, *}, jni::{
 use std::sync::mpsc;
 type R = usize;
 fn nat(n: &str) -> Option<usize> {
-    let l = elf::LIB.get()?; let (c, m) = n.rsplit_once('.')?;
     if let Some(f) = jni::NATIVES.lock().unwrap().as_ref().and_then(|x| x.get(n).copied()) { return Some(f) }
+    let l = elf::LIB.get()?; let (c, m) = n.rsplit_once('.')?;
     let r = unsafe { l.sym(&format!("Java_{}_{}", c.replace('_', "_1").replace('$', "_00024").replace('/', "_"), m.replace('_', "_1"))) };
     if r.is_none() { eprintln!("[camada] método nativo ausente: {n}") } r
 }
@@ -41,6 +41,11 @@ pub mod bus { use super::*; const MB: &str = "com/roblox/universalapp/messagebus
     pub unsafe fn publicar(p: &str, m: &str, j: &str) { n!(&format!("{MB}.publishRaw"), mb(); id(p, m) => R, s(j) => R; ()); }
     pub unsafe fn pronto() { n!(&format!("{WV}.initializeAndroidWebViewProtocol"), class(WV); ; ());
         let c = "com/roblox/universalapp/cookie/JNICookieProtocol"; n!(&format!("{c}.updateOnSetCookieHandler"), new(c, K::Obj); new("com/roblox/universalapp/cookie/CookieProtocol$OnSetCookieHandlerImpl", K::Obj) => R; ()); } }
+
+/// Chat de voz (WebRTC): no Android o construtor de WebRtcAudioManager informa ao motor o formato do áudio. Sem isso o motor encerra o jogo ao entrar num lugar com voz.
+/// 48 kHz, mono, blocos de 10 ms; eco e ruído ficam com o próprio WebRTC, porque não há tratamento no hardware.
+pub const WA: &str = "org/webrtc/voiceengine/WebRtcAudioManager";
+pub unsafe fn voz(o: R, ptr: i64) { println!("[voz] áudio do chat de voz: 48000 Hz, mono"); n!(&format!("{WA}.nativeCacheAudioParameters"), o; 48000 => c_int, 1 => c_int, 1 => c_int, 0 => u8, 0 => u8, 0 => u8, 0 => u8, 0 => u8, 0 => u8, 0 => u8, 480 => c_int, 480 => c_int, ptr => i64; ()); }
 
 pub unsafe fn onload() -> c_int { let f: unsafe extern "C" fn(P, P) -> c_int = std::mem::transmute(elf::LIB.get().unwrap().sym("JNI_OnLoad").unwrap()); f(jni::vm(), std::ptr::null_mut()) }
 

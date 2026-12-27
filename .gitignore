@@ -8,3 +8,4 @@
 *.so
 /android/target/
 /android/syslib/
+/launcher/target/

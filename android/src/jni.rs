@@ -11,7 +11,7 @@ impl V {
 pub enum K { Class, Str(std::ffi::CString), Obj, Prim(Vec<u8>, usize), Arr(Vec<usize>), Map(Vec<(usize, usize)>), Buf(usize, i64) }
 /// Vive enquanto houver referências (`rc`): locais da thread, globais do código nativo e as de dentro de listas e campos.
 pub struct O { pub class: String, pub k: Mutex<K>, pub f: Mutex<HashMap<String, V>>, rc: AtomicI64, lixo: AtomicBool }
-pub struct M { pub class: String, pub name: String, pub sig: String, pub st: bool, args: Vec<u8>, pub ret: u8 }
+pub struct M { pub class: String, pub name: String, pub sig: String, pub st: bool, pub args: Vec<u8>, pub ret: u8 }
 type E = P;
 type R = usize;
 /// Cria um objeto com uma referência local na thread atual, como o Java faz.
