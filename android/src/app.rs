@@ -108,7 +108,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
     println!("[6] superfície entregue ao motor ({w}x{hh})");
     if crate::ajustes::ligado("CAMADA_TELA_CHEIA", false) { janela::tela_cheia() } let (mut alt, mut shift) = (false, false); let mut ensaio = std::env::args().any(|a| a == "--testar-captura") as u8; crate::plugins::avisar("sessao", "{\"evento\":\"sessao\",\"estado\":\"abriu\"}");
     use std::io::Write; let _ = std::io::stdout().flush();
-    let t0 = std::time::Instant::now(); let (mut mx, mut my) = (0f32, 0f32); let mut salvo = t0; let mut pintado = t0; let mut mudou: Option<std::time::Instant> = None; let mut caixa: Option<(i64, String, bool, janela::Caixa)> = None; let mut preso = false; let mut caixa_velha = false;
+    let t0 = std::time::Instant::now(); let (mut mx, mut my) = (0f32, 0f32); let mut salvo = t0; let mut pintado = t0; let mut mudou: Option<std::time::Instant> = None; let mut caixa: Option<(i64, String, bool, janela::Caixa)> = None; let mut preso: Option<(c_int, c_int, bool)> = None; let mut direito: Option<(c_int, c_int)> = None; let mut caixa_velha = false;
     let f = |m: &str| nat(m).unwrap_or(0);
     let key = f(&format!("{GL}.nativePassKeyEvent")); let mv = f(&format!("{IN}.nativePassMouseMove")); let bt = f(&format!("{IN}.nativePassMouseButton")); let wh = f(&format!("{IN}.nativePassMouseWheel")); let lk = f(&format!("{IN}.nativeGetMainWindowIsMouseLockedCenter"));
     let (e, cg, ci) = (jni::env(), class(GL), class(IN)); let mut pronto = false;
@@ -143,7 +143,10 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
         // 10 s desenhando: a versão do Roblox serve (a volta automática de versão usa isto)
         if !boa && t0.elapsed().as_secs() >= 10 && crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) > 100 { boa = true; let _ = std::fs::write(format!("{}/versao-boa", d.data), versao()); }
         let trava = pronto && lk != 0 && { let f: unsafe extern "C" fn(P, R) -> u8 = std::mem::transmute(lk); f(e, ci) != 0 };
-        let trava = trava && foco; if trava != preso { preso = trava; janela::prender(trava); if trava { janela::centro() } }
+        let (w, hh) = android::size(); let quer = if !foco { None } else if trava { Some((w / 2, hh / 2, true)) } else { direito.map(|(x, y)| (x, y, false)) };
+        if quer != preso { let antes = preso; preso = quer; if antes.is_some() != quer.is_some() { janela::prender(quer.is_some()) } if crate::verbose() { eprintln!("[mouse] {quer:?}") }
+            // ao soltar o botão direito, o ponteiro volta para onde foi apertado, como no Roblox de PC
+            if let Some((x, y, _)) = quer.or(antes) { janela::levar(x, y); if quer.is_none() { let z = janela::escala(); (mx, my) = (x as f32 / z, y as f32 / z); let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); f(e, ci, mx, my, 0.0, 0.0) } } }
         // arrastar a borda gera muitos tamanhos: espera parar. O motor só refaz o quadro principal quando recebe a superfície de novo, como numa rotação de tela
         if mudou.is_some_and(|t| t.elapsed().as_millis() >= 250) { mudou = None; let (w, hh) = android::size();
             n!(&ga("onSurfaceDestroyedNative"), act; h => i64; ()); n!(&ga("onSurfaceCreatedNative"), act; h => i64, surface() => R; ());
@@ -160,15 +163,18 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
                 Ev::Focus(on) => { foco = on; (alt, shift) = (false, false); crate::jogo::FOCO.store(on, std::sync::atomic::Ordering::SeqCst); n!(&ga("onWindowFocusChangedNative"), act; h => i64, on as u8 => u8; ()); }
                 _ if !pronto => {}
                 Ev::Move(x, y) => { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); let (x, y) = (x as f32 / z, y as f32 / z);
-                    if preso { let (w, h) = android::size(); let (cx, cy) = ((w / 2) as f32 / z, (h / 2) as f32 / z); if (x, y) != (cx, cy) { if !janela::bruto() { f(e, ci, cx, cy, x - cx, y - cy) } janela::centro(); } (mx, my) = (cx, cy) }
+                    if let Some((ax, ay, centro)) = preso { let (cx, cy) = (ax as f32 / z, ay as f32 / z); if (x, y) != (cx, cy) { if !janela::bruto() { (mx, my) = anda((mx, my), (cx, cy), (x - cx, y - cy), centro, z); f(e, ci, mx, my, x - cx, y - cy) } janela::levar(ax, ay); } }
                     else { f(e, ci, x, y, x - mx, y - my); (mx, my) = (x, y) } }
                 // ponteiro preso: só o deslocamento (Wayland ou mouse bruto no X11)
-                Ev::Rel(dx, dy) => if preso { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); let (w, h) = android::size(); (mx, my) = ((w / 2) as f32 / z, (h / 2) as f32 / z); f(e, ci, mx, my, dx, dy) },
+                Ev::Rel(dx, dy) => if let Some((ax, ay, centro)) = preso { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); (mx, my) = anda((mx, my), (ax as f32 / z, ay as f32 / z), (dx, dy), centro, z); f(e, ci, mx, my, dx, dy) },
                 Ev::Toque(id, x, y, est) => { let (w, h) = android::size(); n!(&format!("{IN}.nativePassInput"), class(IN); id => c_int, x / z => f32, y / z => f32, est => c_int, (w as f32 / z) as c_int => c_int, (h as f32 / z) as c_int => c_int; ()); }
                 Ev::Button { down, b, x, y } => match b {
                     4 | 5 => if down { let f: unsafe extern "C" fn(P, R, f32, f32, f32) = std::mem::transmute(wh); f(e, ci, x as f32 / z, y as f32 / z, if b == 4 { 1.0 } else { -1.0 }) },
                     1..=3 => { // Android: 1 = esquerdo, 2 = direito, 4 = meio; o app passa (botão - 1)
-                        let f: unsafe extern "C" fn(P, R, f32, f32, u8, c_int) = std::mem::transmute(bt); f(e, ci, x as f32 / z, y as f32 / z, down as u8, [0, 3, 1][b as usize - 1]) }
+                        // girando a câmera: sem segurar o ponteiro, ele saía da janela e a câmera parava na borda
+                        if b == 3 { direito = down.then_some((x as c_int, y as c_int)) }
+                        let (bx, by) = if preso.is_some_and(|p| !p.2) { (mx, my) } else { (x as f32 / z, y as f32 / z) };
+                        let f: unsafe extern "C" fn(P, R, f32, f32, u8, c_int) = std::mem::transmute(bt); f(e, ci, bx, by, down as u8, [0, 3, 1][b as usize - 1]) }
                     _ => {} },
                 Ev::Key { sym: 0xffc8, down, rep, .. } => if down && !rep { janela::tela_cheia() },
                 // Alt+Enter: tela cheia; F8: medidor; F12: captura; Shift+F12: gravação
@@ -183,6 +189,8 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
         }
     }
 }
+/// Posição contada ao motor com o ponteiro preso: parada no centro, ou andando dentro da janela enquanto o botão direito está apertado.
+fn anda(m: (f32, f32), a: (f32, f32), d: (f32, f32), centro: bool, z: f32) -> (f32, f32) { if centro { return a } let (w, h) = android::size(); ((m.0 + d.0).clamp(0.0, (w - 1).max(0) as f32 / z), (m.1 + d.1).clamp(0.0, (h - 1).max(0) as f32 / z)) }
 /// Edição simples da caixa de texto ativa: o conteúdo inteiro é reenviado a cada tecla. Devolve true quando a edição termina.
 unsafe fn texto(id: i64, b: &mut String, manual: bool, sym: u32, t: &str, state: u32) -> bool {
     let passa = |b: &str, fim: u8| { let n = b.encode_utf16().count() as c_int; n!(&format!("{GL}.syncTextboxTextAndCursorPosition2"), class(GL); s(b) => R, n => c_int; ()); n!(&format!("{GL}.nativePassText"), class(GL); id => i64, s(b) => R, fim => u8, n => c_int; ()); };

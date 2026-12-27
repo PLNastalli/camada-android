@@ -85,7 +85,7 @@ unsafe fn ao_monitor() { let Ok(q) = std::env::var("CAMADA_MONITOR") else { retu
 /// Prende (ou solta) o ponteiro no centro da janela, para a câmera.
 pub unsafe fn prender(on: bool) { if wl::ativo() { return wl::prender(on) } let Some(x) = LX.get() else { return }; if on { XI.get_or_init(|| iniciar_bruto()); }
     if on { (x.XGrabPointer)(dpy(), wid(), 1, 4 | 8 | 64, 1, 1, wid(), CUR.load(SeqCst) as c_long, 0); } else { (x.XUngrabPointer)(dpy(), 0); } (x.XFlush)(dpy()); }
-pub unsafe fn centro() { if let Some(x) = LX.get() { let (w, h) = crate::android::size(); (x.XWarpPointer)(dpy(), 0, wid(), 0, 0, 0, 0, w / 2, h / 2); } }
+pub unsafe fn levar(x: c_int, y: c_int) { if let Some(l) = LX.get() { (l.XWarpPointer)(dpy(), 0, wid(), 0, 0, 0, 0, x, y); } }
 /// Caixa de texto em edição. O motor deixa de desenhar o texto enquanto ela tem foco (no Android quem desenha é um campo nativo por cima).
 #[derive(Debug, Clone, Default, PartialEq)] pub struct Caixa { pub x: i32, pub y: i32, pub w: i32, pub h: i32, pub fonte: f64, pub cor: u32, pub senha: bool }
 impl Caixa { /// Tem tamanho e aparece ao menos em parte na janela.
@@ -156,6 +156,6 @@ pub unsafe fn eventos() -> Vec<Ev> {
 }
 #[cfg(test)] mod t { use super::*;
     /// Numa tela virtual (CAMADA_TESTE_TELA=1): com o ponteiro preso, o movimento cru do mouse chega como deslocamento.
-    #[test] fn mouse_bruto() { if std::env::var_os("CAMADA_TESTE_TELA").is_none() { return } unsafe { std::env::set_var("CAMADA_JANELA", "x11"); abrir(640, 480).unwrap(); let esp = || std::thread::sleep(std::time::Duration::from_millis(150)); esp(); eventos(); assert!(!bruto()); prender(true); assert!(bruto()); centro(); esp(); eventos();
+    #[test] fn mouse_bruto() { if std::env::var_os("CAMADA_TESTE_TELA").is_none() { return } unsafe { std::env::set_var("CAMADA_JANELA", "x11"); abrir(640, 480).unwrap(); let esp = || std::thread::sleep(std::time::Duration::from_millis(150)); esp(); eventos(); assert!(!bruto()); prender(true); assert!(bruto()); levar(320, 240); esp(); eventos();
         let l = dlopen(c"libXtst.so.6".as_ptr(), 2); assert!(!l.is_null()); let f: unsafe extern "C" fn(D, c_int, c_int, u64) -> c_int = std::mem::transmute(dlsym(l, c"XTestFakeRelativeMotionEvent".as_ptr()));
         for _ in 0..3 { f(dpy(), 7, -4, 0); } (LX.get().unwrap().XFlush)(dpy()); esp(); let (mut x, mut y) = (0.0, 0.0); for e in eventos() { if let Ev::Rel(a, b) = e { x += a; y += b } } assert_eq!((x, y), (21.0, -12.0)); prender(false); } } }
