@@ -1,0 +1,10 @@
+# dados pessoais (sessão do Roblox) e arquivos do Roblox nunca entram aqui
+/dados/
+/apk/
+/tela.png
+*.apk
+*.xapk
+*.apkm
+*.so
+/android/target/
+/android/syslib/
