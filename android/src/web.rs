@@ -143,6 +143,8 @@ pub unsafe fn processo() -> ! {
     let mesa = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"; if std::path::Path::new(mesa).exists() { std::env::set_var("__EGL_VENDOR_LIBRARY_FILENAMES", mesa); std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1"); std::env::set_var("__GLX_VENDOR_LIBRARY_NAME", "mesa"); }
     let ab = |n: &std::ffi::CStr| { let l = dlopen(n.as_ptr(), 0x102); if l.is_null() { eprintln!("[web] {} não está instalada", n.to_string_lossy()); _exit(1) } l };
     let (sp, wk, gl) = (ab(c"libsoup-3.0.so.0"), ab(c"libwebkit2gtk-4.1.so.0"), ab(c"libgobject-2.0.so.0")); let z = std::ptr::null_mut();
+    // sem isto o GTK usa o nome do programa, que é a identidade do launcher na barra de tarefas
+    let id = std::ffi::CString::new(crate::janela::classe()).unwrap(); g!(gl, "g_set_prgname", (S) -> ())(id.as_ptr()); g!(wk, "gdk_set_program_class", (S) -> ())(id.as_ptr());
     if g!(wk, "gtk_init_check", (P, P) -> c_int)(z, z) == 0 { eprintln!("[web] sem servidor gráfico"); _exit(1) }
     let w = g!(wk, "gtk_window_new", (c_int) -> P)(0); g!(wk, "gtk_window_set_default_size", (P, c_int, c_int) -> ())(w, 520, 720);
     let ctx = g!(wk, "webkit_web_context_new_ephemeral", () -> P)(); let ck = g!(wk, "webkit_web_context_get_cookie_manager", (P) -> P)(ctx);

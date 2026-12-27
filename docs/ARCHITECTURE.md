@@ -31,7 +31,7 @@
 | `jogo.rs` | reads the engine's own log to know the current game: recent games, rejoining, ping, background frame rate |
 | `painel.rs`, `quadro.rs`, `captura.rs` | overlay, drawing over the finished frame, screenshots and recording |
 | `chaveiro.rs` | session encryption with a key from the system keyring |
-| `integra.rs` | self-update, imports, Steam shortcut |
+| `integra.rs` | self-update, imports, Steam shortcut, hidden shortcut that gives the game window its own taskbar icon |
 | `links.rs` | `roblox://` links, handing them to an open window, Discord presence |
 
 ## Design notes

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Roblox (game)
+Name[pt_BR]=Roblox (jogo)
+Comment=Game window opened by camada-android
+Comment[pt_BR]=Janela do jogo aberta pelo camada-android
+Exec=camada-android --jogar
+Icon=io.github.plnastalli.camada_android.jogo
+StartupWMClass=io.github.plnastalli.camada_android.jogo
+Categories=Game;
+Terminal=false
+NoDisplay=true

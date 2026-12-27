@@ -7,7 +7,7 @@ macro_rules! x { ($($n:ident($($a:ty),*) -> $r:ty;)*) => {
     unsafe fn load() -> Option<X> { let h = dlopen(c"libX11.so.6".as_ptr(), 2); if h.is_null() { return None }
         Some(X { $($n: { let p = dlsym(h, concat!(stringify!($n), "\0").as_ptr() as S); if p.is_null() { return None } std::mem::transmute(p) },)* }) } } }
 x! { XInitThreads() -> c_int; XSetErrorHandler(P) -> P; XOpenDisplay(S) -> D; XDefaultRootWindow(D) -> W; XDefineCursor(D, W, c_long) -> c_int; XUndefineCursor(D, W) -> c_int; XCreateSimpleWindow(D, W, c_int, c_int, u32, u32, u32, c_long, c_long) -> W;
-    XStoreName(D, W, S) -> c_int; XSelectInput(D, W, c_long) -> c_int; XMapWindow(D, W) -> c_int; XFlush(D) -> c_int; XPending(D) -> c_int; XNextEvent(D, *mut [i64; 24]) -> c_int;
+    XStoreName(D, W, S) -> c_int; XSetClassHint(D, W, *mut [S; 2]) -> c_int; XSelectInput(D, W, c_long) -> c_int; XMapWindow(D, W) -> c_int; XFlush(D) -> c_int; XPending(D) -> c_int; XNextEvent(D, *mut [i64; 24]) -> c_int;
     XInternAtom(D, S, c_int) -> c_long; XSetWMProtocols(D, W, *mut c_long, c_int) -> c_int; XLookupString(*mut [i64; 24], *mut u8, c_int, *mut c_long, P) -> c_int;
     XWarpPointer(D, W, W, c_int, c_int, u32, u32, c_int, c_int) -> c_int; XGrabPointer(D, W, c_int, u32, c_int, c_int, W, c_long, c_long) -> c_int; XUngrabPointer(D, c_long) -> c_int;
     XDestroyWindow(D, W) -> c_int; XGetImage(D, W, c_int, c_int, u32, u32, c_long, c_int) -> P; XGetPixel(P, c_int, c_int) -> c_long; XDestroyImage(P) -> c_int; XDefaultVisual(D, c_int) -> P; XDefaultScreen(D) -> c_int;
@@ -35,7 +35,7 @@ pub unsafe fn abrir(w: i32, h: i32) -> Result<(), String> {
     let x = load().ok_or("libX11.so.6 não encontrada")?; (x.XInitThreads)(); (x.XSetErrorHandler)(erro_x as *const () as P);
     let d = (x.XOpenDisplay)(std::ptr::null()); if d.is_null() { return Err("não consegui abrir o servidor gráfico (DISPLAY)".into()) }
     let win = (x.XCreateSimpleWindow)(d, (x.XDefaultRootWindow)(d), 0, 0, w as u32, h as u32, 0, 0, 0);
-    { let t = std::ffi::CString::new(titulo()).unwrap(); (x.XStoreName)(d, win, t.as_ptr()); }
+    { let t = std::ffi::CString::new(titulo()).unwrap(); (x.XStoreName)(d, win, t.as_ptr()); let c = std::ffi::CString::new(classe()).unwrap(); (x.XSetClassHint)(d, win, &mut [c.as_ptr(), c.as_ptr()]); }
     // teclas, botões, movimento, tamanho, foco
     (x.XSelectInput)(d, win, 1 | 2 | 4 | 8 | 64 | 1 << 17 | 1 << 21);
     let mut a = (x.XInternAtom)(d, c"WM_DELETE_WINDOW".as_ptr(), 0); (x.XSetWMProtocols)(d, win, &mut a, 1);
@@ -65,6 +65,8 @@ pub fn bruto() -> bool { wl::ativo() || XI.get().is_some_and(|x| x.is_some()) }
 /// Traz a janela para a frente (link aberto pelo navegador). No Wayland o compositor não deixa sem um token.
 pub unsafe fn chamar() { if wl::ativo() { return } let x = dlopen(c"libX11.so.6".as_ptr(), 2); if x.is_null() { return } let p = dlsym(x, c"XRaiseWindow".as_ptr()); if !p.is_null() { let f: unsafe extern "C" fn(D, W) -> c_int = std::mem::transmute(p); f(dpy(), wid()); } }
 pub fn titulo() -> String { match std::env::var("CAMADA_PERFIL") { Ok(p) if !p.is_empty() => format!("Roblox (camada-android) - {p}"), _ => "Roblox (camada-android)".into() } }
+/// Identidade da janela (app_id no Wayland, WM_CLASS no X11). Diferente da do launcher, para a barra de tarefas não juntar os dois; é também o nome do atalho que dá o ícone.
+pub fn classe() -> String { match std::env::var("FLATPAK_ID") { Ok(i) if !i.is_empty() => format!("{i}.jogo"), _ => "camada-android-jogo".into() } }
 /// Escala da interface: CAMADA_ESCALA, a do Wayland ou a do X11 (Xft.dpi).
 pub fn escala() -> f32 { static F: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new(); let f = *F.get_or_init(|| std::env::var("CAMADA_ESCALA").ok()?.parse::<f32>().ok().filter(|e| (0.5..=4.0).contains(e))); if let Some(f) = f { return f } if wl::ativo() { return wl::escala() }
     static X: std::sync::OnceLock<f32> = std::sync::OnceLock::new(); if dpy().is_null() { return 1.0 } *X.get_or_init(|| unsafe { let x = dlopen(c"libX11.so.6".as_ptr(), 2); if x.is_null() { return 1.0 } let p = dlsym(x, c"XGetDefault".as_ptr()); if p.is_null() { return 1.0 } let f: unsafe extern "C" fn(P, S, S) -> S = std::mem::transmute(p); let r = f(dpy(), c"Xft".as_ptr(), c"dpi".as_ptr()); if r.is_null() { return 1.0 } txt(r).trim().parse::<f32>().map_or(1.0, |d| (d / 96.0).clamp(0.5, 4.0)) }) }
@@ -156,6 +158,8 @@ pub unsafe fn eventos() -> Vec<Ev> {
 }
 #[cfg(test)] mod t { use super::*;
     /// Numa tela virtual (CAMADA_TESTE_TELA=1): com o ponteiro preso, o movimento cru do mouse chega como deslocamento.
-    #[test] fn mouse_bruto() { if std::env::var_os("CAMADA_TESTE_TELA").is_none() { return } unsafe { std::env::set_var("CAMADA_JANELA", "x11"); abrir(640, 480).unwrap(); let esp = || std::thread::sleep(std::time::Duration::from_millis(150)); esp(); eventos(); assert!(!bruto()); prender(true); assert!(bruto()); levar(320, 240); esp(); eventos();
+    #[test] fn mouse_bruto() { if std::env::var_os("CAMADA_TESTE_TELA").is_none() { return } unsafe { std::env::set_var("CAMADA_JANELA", "x11"); abrir(640, 480).unwrap();
+        let lx = dlopen(c"libX11.so.6".as_ptr(), 2); let pega: unsafe extern "C" fn(D, W, *mut [S; 2]) -> c_int = std::mem::transmute(dlsym(lx, c"XGetClassHint".as_ptr())); let mut c = [std::ptr::null(); 2]; assert!(pega(dpy(), wid(), &mut c) != 0); assert_eq!((txt(c[0]), txt(c[1])), (classe(), classe()));
+        let esp = || std::thread::sleep(std::time::Duration::from_millis(150)); esp(); eventos(); assert!(!bruto()); prender(true); assert!(bruto()); levar(320, 240); esp(); eventos();
         let l = dlopen(c"libXtst.so.6".as_ptr(), 2); assert!(!l.is_null()); let f: unsafe extern "C" fn(D, c_int, c_int, u64) -> c_int = std::mem::transmute(dlsym(l, c"XTestFakeRelativeMotionEvent".as_ptr()));
         for _ in 0..3 { f(dpy(), 7, -4, 0); } (LX.get().unwrap().XFlush)(dpy()); esp(); let (mut x, mut y) = (0.0, 0.0); for e in eventos() { if let Ev::Rel(a, b) = e { x += a; y += b } } assert_eq!((x, y), (21.0, -12.0)); prender(false); } } }

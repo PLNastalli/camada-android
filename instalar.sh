@@ -8,9 +8,10 @@
 set -euo pipefail
 REPO=PLNastalli/camada-android
 BIN="$HOME/.local/bin/camada-android"; LAN="$HOME/.local/bin/camada-launcher"; D="${XDG_DATA_HOME:-$HOME/.local/share}"; AT="$D/applications/camada-android.desktop"; IC="$D/icons/hicolor/scalable/apps/camada-android.svg"
+AJ="${AT%.desktop}-jogo.desktop"; IJ="${IC%.svg}-jogo.svg" # o próprio programa cria estes dois: dão nome e ícone à janela do jogo na barra de tarefas
 if [ "${1:-}" = --links ]; then xdg-mime default camada-android.desktop x-scheme-handler/roblox x-scheme-handler/roblox-player; echo "Pronto: os links do Roblox abrem no camada-android."; exit; fi
 if [ "${1:-}" = --voltar ]; then [ -x "$BIN.anterior" ] || { echo "Não há programa anterior guardado."; exit 1; }; mv "$BIN" "$BIN.trocando"; mv "$BIN.anterior" "$BIN"; mv "$BIN.trocando" "$BIN.anterior"; [ -x "$LAN.anterior" ] && { mv "$LAN" "$LAN.trocando"; mv "$LAN.anterior" "$LAN"; mv "$LAN.trocando" "$LAN.anterior"; }; echo "Pronto: voltou para o programa anterior."; exit; fi
-if [ "${1:-}" = --remover ]; then rm -f "$BIN" "$BIN.anterior" "$LAN" "$LAN.anterior" "$AT" "$IC"; echo "Removido. O Roblox baixado e a sua sessão continuam em $D/camada-android (apague essa pasta se quiser)."; exit; fi
+if [ "${1:-}" = --remover ]; then rm -f "$BIN" "$BIN.anterior" "$LAN" "$LAN.anterior" "$AT" "$IC" "$AJ" "$IJ"; echo "Removido. O Roblox baixado e a sua sessão continuam em $D/camada-android (apague essa pasta se quiser)."; exit; fi
 [ "$(uname -sm)" = "Linux x86_64" ] || { echo "Só funciona em Linux x86-64."; exit 1; }
 command -v curl >/dev/null || { echo "Instale o curl primeiro."; exit 1; }
 falta=(); L="$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null || true)"
@@ -53,5 +54,7 @@ Actions=jogar;
 Name=Jogar direto
 Exec="$BIN" --jogar
 S
+# as versões até a 0.3.6 não têm esta opção
+[[ "$("$BIN" --ajuda)" != *--atalho-do-jogo* ]] || "$BIN" --atalho-do-jogo >/dev/null || echo "Aviso: a janela do jogo pode aparecer sem ícone na barra de tarefas."
 echo "Pronto. Abra \"Roblox (camada-android)\" no menu de aplicativos, ou execute: $ABRE"
 echo "Na primeira vez que você clicar em Jogar, ele baixa o Roblox (cerca de 240 MB)."
