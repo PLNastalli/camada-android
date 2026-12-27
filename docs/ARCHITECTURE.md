@@ -27,6 +27,11 @@
 | `sles.rs` | sound output and microphone on PulseAudio/PipeWire |
 | `web.rs` | session, permissions, and web windows (WebKitGTK in a separate process) |
 | `plugins.rs` | plugin permissions, sandbox and notices |
+| `ajustes.rs` | `ajustes.conf`, written by the launcher and turned into environment variables; graphics profiles |
+| `jogo.rs` | reads the engine's own log to know the current game: recent games, rejoining, ping, background frame rate |
+| `painel.rs`, `quadro.rs`, `captura.rs` | overlay, drawing over the finished frame, screenshots and recording |
+| `chaveiro.rs` | session encryption with a key from the system keyring |
+| `integra.rs` | self-update, imports, Steam shortcut |
 | `links.rs` | `roblox://` links, handing them to an open window, Discord presence |
 
 ## Design notes

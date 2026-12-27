@@ -17,7 +17,9 @@ English · [Português](README.pt-BR.md)
 > [!WARNING]
 > Unofficial project, not affiliated with or endorsed by Roblox Corporation. Using an unofficial client may have consequences for your account, so try it with a secondary account first.
 
-Roblox ships an x86-64 build of its Android app. camada-android ("Android layer" in Portuguese) loads that library directly into a Linux process and provides the parts of Android it expects: the C library differences, the Java side, the window, graphics, sound and input. It is written in Rust with no third-party crates.
+Roblox ships an x86-64 build of its Android app. camada-android ("Android layer" in Portuguese) loads that library directly into a Linux process and provides the parts of Android it expects: the C library differences, the Java side, the window, graphics, sound and input. It is written in Rust with no third-party crates. The launcher is a separate Rust program built with [GPUI](https://crates.io/crates/gpui).
+
+<div align="center"><img src="docs/img/launcher.png" width="720" alt="The launcher: Play and Join buttons, account menu and logo"></div>
 
 ## Install
 
@@ -26,15 +28,15 @@ curl -fsSLO https://raw.githubusercontent.com/PLNastalli/camada-android/main/ins
 bash instalar.sh
 ```
 
-Then open **Roblox (camada-android)** from your application menu. The first launch downloads Roblox (about 240 MB).
+Then open **Roblox (camada-android)** from your application menu. It opens the launcher (in Portuguese); the first time you press **Jogar** (Play), it downloads Roblox (about 240 MB).
 
 An AppImage and a Flatpak bundle are on the [releases page](https://github.com/PLNastalli/camada-android/releases/latest). The AppImage still uses your system's libraries.
 
 | Distribution | Packages |
 |---|---|
-| Ubuntu, Debian | `sudo apt install curl bubblewrap libwebkit2gtk-4.1-0 libpulse0 libxrandr2 libxi6 libegl1 libgles2 libvulkan1 libwayland-egl1 libwayland-cursor0` |
-| Fedora | `sudo dnf install curl bubblewrap webkit2gtk4.1 pulseaudio-libs libXrandr libXi libglvnd-egl libglvnd-gles vulkan-loader libwayland-egl libwayland-cursor` |
-| Arch | `sudo pacman -S curl bubblewrap webkit2gtk-4.1 libpulse libxrandr libxi libglvnd vulkan-icd-loader wayland` |
+| Ubuntu, Debian | `sudo apt install curl bubblewrap libwebkit2gtk-4.1-0 libpulse0 libxrandr2 libxi6 libegl1 libgles2 libvulkan1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libfontconfig1 libfreetype6` |
+| Fedora | `sudo dnf install curl bubblewrap webkit2gtk4.1 pulseaudio-libs libXrandr libXi libglvnd-egl libglvnd-gles vulkan-loader libwayland-egl libwayland-cursor libxkbcommon-x11 fontconfig freetype` |
+| Arch | `sudo pacman -S curl bubblewrap webkit2gtk-4.1 libpulse libxrandr libxi libglvnd vulkan-icd-loader wayland libxkbcommon-x11 fontconfig freetype2` |
 
 You also need your graphics driver's Vulkan package. `camada-android --conferir` tells you what is missing.
 
@@ -54,6 +56,12 @@ You also need your graphics driver's Vulkan package. `camada-android --conferir`
 | Raw mouse input | Tested on X11 in a virtual display; not yet tried in a game |
 | `roblox://` links | Accepted by the engine; joining a game from a link not yet tried |
 | Interface scaling (HiDPI), full screen, present modes | Scaling and full screen tested on the login screens |
+| Launcher: accounts, settings, game search, recent games | Tested in a virtual display |
+| Overlay (F8), screenshots, recording | Tested on the login screens, on NVIDIA and on software rendering |
+| Fewer frames in the background, choice of GPU and monitor, graphics profiles | New; not yet tried in long sessions |
+| Rejoining after your internet drops | New; not yet tried in a real drop |
+| Encrypted session (off by default) | Tested against a simulated keyring only |
+| Importing from Sober/Cordial, Steam shortcut | Tested with sample files only |
 | Several accounts at once, plugins, GameMode | Tested with two instances side by side |
 | Touchscreen (native Wayland only) | Implemented, never tried on a real screen |
 | G-Sync/FreeSync | Left to the desktop: full screen and "game" hint are there, but no VRR monitor was tested |
@@ -87,9 +95,31 @@ New versions are checked once a day. The previous one is kept: if a new version 
 
 Everything is in `~/.local/share/camada-android`: Roblox in `roblox/`, your session in `dados/`. **Never share `dados/`**, because `dados/cookies` gives access to your account.
 
-Roblox runs under [bubblewrap](https://github.com/containers/bubblewrap): it can't see your home folder, other processes or D-Bus, and can only write to `dados/`. It can still use the network, the graphics card, sound, the microphone and input devices. On X11, any program can also watch the others' windows and keys; native Wayland avoids that. Check it with `--testar-sandbox`. Without bubblewrap it runs unprotected and says so.
+Roblox runs under [bubblewrap](https://github.com/containers/bubblewrap): it can't see your home folder, other processes or D-Bus, and can only write to `dados/` and its own screenshots folder. It can still use the network, the graphics card, sound, the microphone and input devices. On X11, any program can also watch the others' windows and keys; native Wayland avoids that. Check it with `--testar-sandbox`. Without bubblewrap it runs unprotected and says so.
 
 Crash reports stay on your computer, in `dados/falhas`, and nothing is sent. `--relatorio` prints the latest one, to paste into an issue.
+
+## Launcher
+
+Everything below can be set in the launcher, without a terminal:
+
+- **Accounts:** switch from the menu at the top left. Each has its own login and data.
+- **Join:** search for a game, or paste a link (private servers included).
+- **Graphics:** performance, balanced or quality profile, Vulkan or OpenGL, present mode, GPU, monitor and interface scale. Profiles use Roblox's own quality settings.
+- **Game:** rejoin after your internet drops, frame rate in the background (15 FPS by default), GameMode, microphone.
+- **Security:** sandbox, and a session encrypted with a key kept in KWallet or GNOME Keyring.
+- **Tools:** update camada-android, update Roblox or go back a version, import preferences from Sober or Cordial (never accounts or fflags), add to Steam.
+
+To show game names, pictures and search results, the launcher asks Roblox's public web services, without sending your session. It also asks GitHub whether there is a new version; you can turn that off.
+
+| Key | In the game |
+|---|---|
+| F8 | overlay: FPS, slowest frame, CPU, GPU, memory, ping to Roblox's site |
+| F12 | screenshot |
+| Shift+F12 | start or stop recording, with the game's sound (needs `ffmpeg`) |
+| F11, Alt+Enter | full screen |
+
+Screenshots and recordings go to `camada-android` in your Pictures folder.
 
 ## Several accounts
 
@@ -105,7 +135,7 @@ A plugin is a separate program that receives notices, one JSON line at a time. I
 
 ## Options
 
-`camada-android --ajuda` lists every option (in Portuguese). F11 toggles full screen. Environment variables:
+`camada-android --ajuda` lists every option (in Portuguese). Environment variables, which take priority over the launcher's settings:
 
 | Variable | Effect |
 |---|---|
@@ -115,6 +145,13 @@ A plugin is a separate program that receives notices, one JSON line at a time. I
 | `CAMADA_VSYNC=1` | turn vsync on (`fifo`) |
 | `CAMADA_ESCALA=1.5` | interface scale, instead of the desktop's |
 | `CAMADA_GAMEMODE=0` | don't ask for Feral GameMode |
+| `CAMADA_GPU=name`, `CAMADA_MONITOR=name` | as listed by `--gpus` and `--monitores` |
+| `CAMADA_PERFIL_GRAFICO=…` | `desempenho`, `equilibrado` or `qualidade` |
+| `CAMADA_FPS_FUNDO=30` | frame rate in the background; `0` doesn't limit it |
+| `CAMADA_RECONECTAR=0` | don't rejoin after an internet drop |
+| `CAMADA_CHAVEIRO=1` | encrypt the session with the system keyring |
+| `CAMADA_MEDIDOR=1` | start with the overlay on |
+| `CAMADA_CAPTURAS=folder` | where screenshots and recordings go |
 | `CAMADA_HZ=144` | report another refresh rate |
 | `CAMADA_MOUSE_BRUTO=0` | keep the system's mouse acceleration in the camera |
 | `CAMADA_MICROFONE=0` | the game only gets silence |
@@ -130,7 +167,8 @@ A plugin is a separate program that receives notices, one JSON line at a time. I
 You only need Rust from [rustup](https://rustup.rs); no gcc.
 
 ```sh
-./compilar.sh            # build
+./compilar.sh            # build the engine
+./compilar-launcher.sh   # build the launcher (GPUI, about 400 crates)
 ./compilar.sh testar     # tests
 ./rodar.sh               # run
 ./instalar.sh --compilar # build and install
@@ -152,4 +190,4 @@ If you just want to play, try Sober or Cordial first. There are no published ben
 
 ## License
 
-[MIT](LICENSE), for the code in this repository only. Roblox is a trademark of Roblox Corporation.
+[MIT](LICENSE), for the code in this repository only. The launcher's dependencies have their own licenses, listed in [launcher/TERCEIROS.txt](launcher/TERCEIROS.txt). Roblox is a trademark of Roblox Corporation.

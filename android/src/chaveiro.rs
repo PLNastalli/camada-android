@@ -1,0 +1,27 @@
+//! Sessão cifrada com uma chave guardada no chaveiro do sistema (KWallet, GNOME Keyring...), pelo libsecret. O chaveiro usa o D-Bus, que o jogo isolado não alcança:
+//! a chave é lida antes do isolamento e entregue por um cano, nunca por variável ou linha de comando.
+use crate::c::*;
+use std::{io::{Read, Write}, os::fd::{FromRawFd, IntoRawFd}, sync::Mutex};
+extern "C" { fn pipe(f: *mut [c_int; 2]) -> c_int; }
+pub const MARCA: &[u8] = b"CAMADA-CIFRADO-1\n";
+static CHAVE: Mutex<Option<[u8; 32]>> = Mutex::new(None);
+fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
+fn deshex(t: &str) -> Option<[u8; 32]> { if t.len() != 64 || !t.is_ascii() { return None } let mut o = [0; 32]; for (i, x) in o.iter_mut().enumerate() { *x = u8::from_str_radix(&t[i * 2..i * 2 + 2], 16).ok()? } Some(o) }
+unsafe fn buscar(criar: bool) -> Result<[u8; 32], String> { let l = dlopen(c"libsecret-1.so.0".as_ptr(), 2); if l.is_null() { return Err("libsecret não está instalada".into()) }
+    let g = |n: &std::ffi::CStr| { let p = dlsym(l, n.as_ptr()); if p.is_null() { Err("libsecret incompleta".to_string()) } else { Ok(p) } }; let mut esq = [0usize; 128]; esq[0] = c"io.github.plnastalli.camada-android".as_ptr() as usize; esq[2] = c"uso".as_ptr() as usize; let (e, z) = (esq.as_ptr() as P, std::ptr::null_mut::<c_void>());
+    let ler: unsafe extern "C" fn(P, P, *mut P, ...) -> *mut c_char = std::mem::transmute(g(c"secret_password_lookup_sync")?); let livre: unsafe extern "C" fn(*mut c_char) = std::mem::transmute(g(c"secret_password_free")?);
+    let busca = || { let mut er = z; let r = ler(e, z, &mut er, c"uso".as_ptr(), c"sessao".as_ptr(), z); if !er.is_null() { return Err(txt(*((er as usize + 8) as *const S))) } if r.is_null() { return Ok(None) } let t = txt(r); livre(r); deshex(&t).map(Some).ok_or("a chave guardada está danificada".into()) };
+    if let Some(k) = busca()? { return Ok(k) } if !criar { return Err("a chave não está no chaveiro".into()) }
+    let mut k = [0u8; 32]; std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut k)).map_err(|e| e.to_string())?; let t = std::ffi::CString::new(hex(&k)).unwrap(); let mut er = z;
+    let por: unsafe extern "C" fn(P, S, S, S, P, *mut P, ...) -> c_int = std::mem::transmute(g(c"secret_password_store_sync")?); if por(e, std::ptr::null(), c"Sessão do Roblox (camada-android)".as_ptr(), t.as_ptr(), z, &mut er, c"uso".as_ptr(), c"sessao".as_ptr(), z) == 0 { return Err(if er.is_null() { "o chaveiro recusou".into() } else { txt(*((er as usize + 8) as *const S)) }) }
+    if busca()? == Some(k) { Ok(k) } else { Err("o chaveiro não guardou a chave".into()) } }
+/// Antes do isolamento. Sem chaveiro, a sessão fica como antes: um arquivo que só o usuário lê. Se ela já está cifrada e a chave não veio, para aqui: seguir em frente gravaria por cima dela.
+pub fn preparar(dados: &std::path::Path) { let cif = std::fs::read(dados.join("cookies")).is_ok_and(|c| c.starts_with(MARCA)); let quer = crate::ajustes::ligado("CAMADA_CHAVEIRO", false); if !quer && !cif { return } let sai = |e: &str| -> ! { eprintln!("erro: a sessão está cifrada e o chaveiro do sistema não abriu ({e}). Desbloqueie o chaveiro e tente de novo, ou saia da conta no launcher para entrar outra vez"); std::process::exit(1) };
+    if std::env::var("DBUS_SESSION_BUS_ADDRESS").is_ok_and(|v| v.starts_with("disabled")) { if cif { sai("sem D-Bus") } println!("[chaveiro] sem D-Bus: a sessão não será cifrada"); return }
+    match unsafe { buscar(!cif) } { Ok(k) => unsafe { let mut f = [0; 2]; if pipe(&mut f) == 0 { let mut w = std::fs::File::from_raw_fd(f[1]); let _ = w.write_all(&k); drop(w); std::env::set_var("CAMADA_CHAVE_FD", f[0].to_string()); println!("[chaveiro] ativo") } }, Err(e) => { if cif { sai(&e) } println!("[chaveiro] indisponível: {e}") } } }
+pub fn ligar() { let Some(f) = std::env::var("CAMADA_CHAVE_FD").ok().and_then(|f| f.parse::<c_int>().ok()).filter(|f| *f > 2) else { return }; std::env::remove_var("CAMADA_CHAVE_FD"); let mut k = [0; 32]; let mut a = unsafe { std::fs::File::from_raw_fd(f) }; if a.read_exact(&mut k).is_ok() { *CHAVE.lock().unwrap() = Some(k) } let _ = unsafe { libc_close(a.into_raw_fd()) }; }
+extern "C" { #[link_name = "close"] fn libc_close(f: c_int) -> c_int; }
+pub fn fechar(t: &str) -> Vec<u8> { let k = *CHAVE.lock().unwrap(); match k { Some(k) if crate::ajustes::ligado("CAMADA_CHAVEIRO", false) => crate::pacote::cifrar(&k, t.as_bytes()).map(|c| [MARCA, &c].concat()).unwrap_or_else(|_| t.as_bytes().to_vec()), _ => t.as_bytes().to_vec() } }
+pub fn abrir(d: &[u8]) -> Option<String> { match d.strip_prefix(MARCA) { None => Some(String::from_utf8_lossy(d).into_owned()), Some(c) => { let k = (*CHAVE.lock().unwrap())?; crate::pacote::decifrar(&k, c).ok().and_then(|t| String::from_utf8(t).ok()) } } }
+#[cfg(test)] mod t { use super::*; #[test] fn sessao_cifrada() { std::env::set_var("CAMADA_CHAVEIRO", "1"); assert_eq!(fechar("a=b"), b"a=b"); *CHAVE.lock().unwrap() = Some([7; 32]); let c = fechar("ROBLO=segredo"); assert!(c.starts_with(MARCA) && !c.windows(7).any(|w| w == b"segredo")); assert_ne!(c, fechar("ROBLO=segredo")); assert_eq!(abrir(&c).unwrap(), "ROBLO=segredo"); assert_eq!(abrir(b"x=y").unwrap(), "x=y");
+    let mut r = c.clone(); *r.last_mut().unwrap() ^= 1; assert!(abrir(&r).is_none()); *CHAVE.lock().unwrap() = Some([8; 32]); assert!(abrir(&c).is_none()); *CHAVE.lock().unwrap() = None; assert!(abrir(&c).is_none()); assert_eq!(deshex(&hex(&[9; 32])), Some([9; 32])); } }

@@ -32,20 +32,20 @@ fn texto(c: &[char], i: &mut usize) -> Option<String> {
 const DOM: &str = "https://www.roblox.com";
 fn arq(n: &str) -> String { format!("{}/{n}", java::DIRS.get().unwrap().data) }
 /// Grava com permissão só para o dono: contém a sessão do usuário.
-fn grava(n: &str, t: &str) {
+fn grava(n: &str, t: &[u8]) {
     use std::os::unix::fs::OpenOptionsExt; let tmp = arq(&format!("{n}.novo"));
-    let r = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).and_then(|mut f| f.write_all(t.as_bytes())).and_then(|_| std::fs::rename(&tmp, arq(n)));
+    let r = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).and_then(|mut f| f.write_all(t)).and_then(|_| std::fs::rename(&tmp, arq(n)));
     if let Err(e) = r { eprintln!("[sessão] não consegui gravar {n}: {e}") }
 }
 /// Formato Netscape do motor ("domínio\tT\tcaminho\tT\tvalidade\tnome\tvalor; ...") -> "nome=valor; ...".
 pub fn netscape(t: &str) -> String {
     t.split(';').filter_map(|c| { let p: Vec<&str> = c.trim().split('\t').collect(); (matches!(p.len(), 6 | 7) && p[0].trim_start_matches("#HttpOnly_").ends_with("roblox.com")).then(|| format!("{}={}", p[5], p.get(6).unwrap_or(&""))) }).collect::<Vec<_>>().join("; ")
 }
-pub unsafe fn restaurar() { let c = std::fs::read_to_string(arq("cookies")).unwrap_or_default(); crate::app::cookies_set(DOM, c.trim()); }
-pub unsafe fn salvar() { static U: Mutex<String> = Mutex::new(String::new()); let c = netscape(&crate::app::cookies_get(DOM)); let mut u = U.lock().unwrap(); if !c.is_empty() && *u != c { grava("cookies", &c); *u = c; } }
+pub unsafe fn restaurar() { let d = std::fs::read(arq("cookies")).unwrap_or_default(); let c = crate::chaveiro::abrir(&d).unwrap_or_else(|| { println!("[sessão] sem a chave do chaveiro; será preciso entrar de novo"); String::new() }); crate::app::cookies_set(DOM, c.trim()); }
+pub unsafe fn salvar() { static U: Mutex<String> = Mutex::new(String::new()); let c = netscape(&crate::app::cookies_get(DOM)); let mut u = U.lock().unwrap(); if !c.is_empty() && *u != c { grava("cookies", &crate::chaveiro::fechar(&c)); *u = c; } }
 static USUARIO: Mutex<Option<J>> = Mutex::new(None);
 pub fn usuario() -> J { USUARIO.lock().unwrap().get_or_insert_with(|| std::fs::read_to_string(arq("usuario.json")).map(|t| json(&t)).unwrap_or(J::Nada)).clone() }
-pub fn entrou(t: &str) { let j = json(t); if j.get("userId").n().is_some() { eprintln!("[sessão] entrou"); grava("usuario.json", t); *USUARIO.lock().unwrap() = Some(j); } else { eprintln!("[sessão] aviso de entrada sem userId") } }
+pub fn entrou(t: &str) { let j = json(t); if j.get("userId").n().is_some() { eprintln!("[sessão] entrou"); grava("usuario.json", t.as_bytes()); *USUARIO.lock().unwrap() = Some(j); } else { eprintln!("[sessão] aviso de entrada sem userId") } }
 pub fn saiu() { eprintln!("[sessão] saiu"); for n in ["usuario.json", "cookies"] { let _ = std::fs::remove_file(arq(n)); } *USUARIO.lock().unwrap() = Some(J::Nada); }
 
 // ---- barramento de mensagens (lado do app)

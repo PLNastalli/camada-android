@@ -16,6 +16,7 @@ fn argumentos(ler: &[PathBuf], gravar: &Path) -> Vec<String> {
     let x11 = std::env::var("CAMADA_JANELA").is_ok_and(|j| j == "x11") || v("WAYLAND_DISPLAY").is_none(); if x11 { t("/tmp/.X11-unix".into()); if let Some(x) = v("XAUTHORITY") { t(x) } }
     if let Some(r) = v("XDG_RUNTIME_DIR") { if let (Some(w), false) = (v("WAYLAND_DISPLAY"), x11) { t(if w.starts_with('/') { w } else { format!("{r}/{w}") }) } t(format!("{r}/pulse")); t(format!("{r}/pipewire-0")); if v("CAMADA_DISCORD_ID").is_some() { for i in 0..3 { t(format!("{r}/discord-ipc-{i}")); t(format!("{r}/app/com.discordapp.Discord/discord-ipc-{i}")) } } }
     for d in ler { let d = d.to_string_lossy().into_owned(); a.extend(["--ro-bind".into(), d.clone(), d]) } let g = gravar.to_string_lossy().into_owned(); a.extend(["--bind".into(), g.clone(), g, "--chdir".into(), "/".into()]);
+    if let Some(c) = v("CAMADA_CAPTURAS").filter(|c| std::fs::create_dir_all(c).is_ok()) { a.extend(["--bind-try".into(), c.clone(), c]) }
     for e in ["DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "SSH_AUTH_SOCK", "SESSION_MANAGER", "GNOME_KEYRING_CONTROL", if x11 { "WAYLAND_DISPLAY" } else { "DISPLAY" }] { a.extend(["--unsetenv".into(), e.into()]) } a.extend(["--setenv".into(), "CAMADA_SANDBOX".into(), "1".into()]); a
 }
 /// Reabre o programa dentro do isolamento. Só volta se não for possível.
@@ -23,7 +24,7 @@ pub fn entrar(ler: &[PathBuf], gravar: &Path, args: &[String]) {
     let Ok(eu) = std::env::current_exe() else { return }; let mut l = ler.to_vec(); l.push(eu.clone()); let a = argumentos(&l, gravar);
     crate::plugins::iniciar(&crate::pacote::base()); gamemode();
     let prova = Command::new("bwrap").args(&a).arg("/bin/true").stdout(Stdio::null()).stderr(Stdio::piped()).output();
-    let e = match prova { Err(_) => "o bwrap não está instalado (pacote bubblewrap)".to_string(), Ok(o) if !o.status.success() => format!("o bwrap falhou: {}", String::from_utf8_lossy(&o.stderr).trim()), Ok(_) => Command::new("bwrap").args(&a).arg(&eu).args(args).exec().to_string() };
+    let e = match prova { Err(_) => "o bwrap não está instalado (pacote bubblewrap)".to_string(), Ok(o) if !o.status.success() => format!("o bwrap falhou: {}", String::from_utf8_lossy(&o.stderr).trim()), Ok(_) => { /* depois dos plugins, para que nenhum herde a chave */ crate::chaveiro::preparar(gravar); Command::new("bwrap").args(&a).arg(&eu).args(args).exec().to_string() } };
     eprintln!("AVISO: rodando SEM isolamento: {e}");
 }
 /// Feral GameMode, se instalado. O pedido vale para este processo e acaba com ele; precisa do D-Bus, então vem antes do isolamento. CAMADA_GAMEMODE=0 desliga.
