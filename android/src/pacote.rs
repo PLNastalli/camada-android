@@ -6,12 +6,14 @@ type R<T> = Result<T, String>;
 /// SHA-256 do certificado de assinatura da Roblox Corporation.
 const CERT: &str = "44932ea35a17a267372d71b54d1a0cb3da0dca5113e94406ae2fe18090ba1477";
 const API: &str = "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=com.roblox.client";
+/// Ícone oficial, tirado do APK de cada pessoa.
+pub const ICONE: &str = "icone-roblox.png";
 const LIB: &str = "lib/x86_64/libroblox.so";
 
 macro_rules! fun { ($l:expr, $n:literal, ($($t:ty),*) -> $r:ty) => {{ let p = dlsym($l, concat!($n, "\0").as_ptr() as S); if p.is_null() { return Err(format!("função ausente: {}", $n)) } std::mem::transmute::<P, unsafe extern "C" fn($($t),*) -> $r>(p) }} }
 fn lib(n: &[&std::ffi::CStr]) -> R<P> { for x in n { let l = unsafe { dlopen(x.as_ptr(), 2) }; if !l.is_null() { return Ok(l) } } Err(format!("biblioteca do sistema ausente: {}", n[0].to_string_lossy())) }
-fn n(d: &[u8], o: usize, t: usize) -> R<usize> { let b = o.checked_add(t).and_then(|f| d.get(o..f)).ok_or("arquivo truncado")?; Ok(b.iter().rev().fold(0usize, |a, x| a << 8 | *x as usize)) }
-fn parte(d: &[u8], o: usize, t: usize) -> R<&[u8]> { o.checked_add(t).and_then(|f| d.get(o..f)).ok_or("arquivo truncado".into()) }
+pub fn n(d: &[u8], o: usize, t: usize) -> R<usize> { let b = o.checked_add(t).and_then(|f| d.get(o..f)).ok_or("arquivo truncado")?; Ok(b.iter().rev().fold(0usize, |a, x| a << 8 | *x as usize)) }
+pub fn parte(d: &[u8], o: usize, t: usize) -> R<&[u8]> { o.checked_add(t).and_then(|f| d.get(o..f)).ok_or("arquivo truncado".into()) }
 /// Bloco precedido do tamanho em 32 bits; devolve o bloco e o resto.
 fn bloco(d: &[u8]) -> R<(&[u8], &[u8])> { let t = n(d, 0, 4)?; Ok((parte(d, 4, t)?, &d[4 + t..])) }
 
@@ -48,7 +50,7 @@ pub fn provar_cripto() -> R<()> { let c: &[u8] = include_bytes!("prova.der"); le
 // ---- ZIP
 pub struct Item { metodo: usize, comp: usize, tam: usize, pos: usize }
 fn fim_zip(d: &[u8]) -> R<usize> { (d.len().saturating_sub(65557)..=d.len().saturating_sub(22)).rev().find(|i| d[*i..].starts_with(b"PK\x05\x06") && n(d, i + 20, 2).is_ok_and(|c| i + 22 + c == d.len())).ok_or("não é um arquivo ZIP/APK".into()) }
-fn itens(d: &[u8]) -> R<BTreeMap<String, Item>> {
+pub fn itens(d: &[u8]) -> R<BTreeMap<String, Item>> {
     let e = fim_zip(d)?; let (q, mut p) = (n(d, e + 10, 2)?, n(d, e + 16, 4)?); let mut m = BTreeMap::new();
     for _ in 0..q { if parte(d, p, 4)? != b"PK\x01\x02" { return Err("índice do ZIP corrompido".into()) }
         let nome = std::str::from_utf8(parte(d, p + 46, n(d, p + 28, 2)?)?).map_err(|_| "nome inválido no ZIP")?.to_string();
@@ -56,7 +58,7 @@ fn itens(d: &[u8]) -> R<BTreeMap<String, Item>> {
         p += 46 + n(d, p + 28, 2)? + n(d, p + 30, 2)? + n(d, p + 32, 2)?; }
     Ok(m)
 }
-fn ler(d: &[u8], i: &Item) -> R<Vec<u8>> {
+pub fn ler(d: &[u8], i: &Item) -> R<Vec<u8>> {
     if parte(d, i.pos, 4)? != b"PK\x03\x04" { return Err("entrada do ZIP corrompida".into()) }
     let c = parte(d, i.pos + 30 + n(d, i.pos + 26, 2)? + n(d, i.pos + 28, 2)?, i.comp)?;
     match i.metodo { 0 if i.comp == i.tam => Ok(c.to_vec()), 8 if i.tam < 1 << 30 => unsafe {
@@ -85,14 +87,16 @@ fn conferir(d: &[u8]) -> R<()> {
     for c in &ped { h.extend(sha256(&[&[0xa5], &(c.len() as u32).to_le_bytes(), c])?) }
     if sha256(&[&[0x5a], &(ped.len() as u32).to_le_bytes(), &h])?[..] != dig[..] { return Err("o APK foi alterado depois de assinado".into()) } Ok(())
 }
+/// Lista de textos dos formatos binários do Android.
+pub fn textos(c: &[u8]) -> R<Vec<String>> { let mut txts = vec![]; let (q, utf8, base) = (n(c, 8, 4)?, n(c, 16, 4)? & 0x100 != 0, n(c, 20, 4)?); for i in 0..q { let mut o = base + n(c, 28 + i * 4, 4)?;
+    txts.push(if utf8 { o += if n(c, o, 1)? > 127 { 2 } else { 1 }; let mut l = n(c, o, 1)?; o += 1; if l > 127 { l = (l & 127) << 8 | n(c, o, 1)?; o += 1 } String::from_utf8_lossy(parte(c, o, l)?).into_owned() }
+        else { let l = n(c, o, 2)?; if l > 0x7fff { String::new() } else { String::from_utf16_lossy(&parte(c, o + 2, l * 2)?.chunks(2).map(|x| u16::from_le_bytes([x[0], x[1]])).collect::<Vec<_>>()) } }) } Ok(txts) }
 /// (pacote, versão, código) do AndroidManifest.xml binário. O nome da versão só existe no APK principal.
 fn manifesto(d: &[u8]) -> R<(String, String, u32)> {
     let (mut p, mut txts, mut ids) = (8, vec![], vec![]); let (mut pac, mut ver, mut cod) = (String::new(), String::new(), 0);
     while p + 8 <= d.len() { let (tipo, cab, t) = (n(d, p, 2)?, n(d, p + 2, 2)?, n(d, p + 4, 4)?); let c = parte(d, p, t)?; if t < 8 { break }
         match tipo {
-            1 => { let (q, utf8, base) = (n(c, 8, 4)?, n(c, 16, 4)? & 0x100 != 0, n(c, 20, 4)?); for i in 0..q { let mut o = base + n(c, 28 + i * 4, 4)?;
-                txts.push(if utf8 { o += if n(c, o, 1)? > 127 { 2 } else { 1 }; let mut l = n(c, o, 1)?; o += 1; if l > 127 { l = (l & 127) << 8 | n(c, o, 1)?; o += 1 } String::from_utf8_lossy(parte(c, o, l)?).into_owned() }
-                    else { let l = n(c, o, 2)?; if l > 0x7fff { String::new() } else { String::from_utf16_lossy(&parte(c, o + 2, l * 2)?.chunks(2).map(|x| u16::from_le_bytes([x[0], x[1]])).collect::<Vec<_>>()) } }) } }
+            1 => txts = textos(c)?,
             0x180 => for i in 0..(t - cab) / 4 { ids.push(n(c, cab + i * 4, 4)?) },
             0x102 => { let (o, tam, q) = (cab + n(c, cab + 8, 2)?, n(c, cab + 10, 2)?, n(c, cab + 12, 2)?); let s = |i: usize| txts.get(i).cloned().unwrap_or_default();
                 for i in 0..q { let a = o + i * tam; let (nome, val) = (n(c, a + 4, 4)?, n(c, a + 16, 4)?); match ids.get(nome) { Some(0x0101021b) => cod = val as u32, Some(0x0101021c) => ver = s(val), _ => if s(nome) == "package" { pac = s(val) } } }
@@ -110,9 +114,9 @@ fn io<T>(r: std::io::Result<T>, q: &str) -> R<T> { r.map_err(|e| format!("{q}: {
 
 /// Confere e extrai um .apk, um .xapk/.apkm ou um conjunto de APKs divididos. Nada é extraído antes de todas as assinaturas conferirem.
 pub fn extrair(b: &Path, arquivos: &[Vec<u8>]) -> R<String> {
-    fase("Conferindo a assinatura da Roblox…"); let mut apks: Vec<std::borrow::Cow<[u8]>> = vec![];
+    fase("Conferindo a assinatura da Roblox…"); let mut apks: Vec<std::borrow::Cow<[u8]>> = vec![]; let mut imagens = vec![];
     for a in arquivos { let i = itens(a)?; if i.contains_key("AndroidManifest.xml") { apks.push(a[..].into()); continue }
-        for (nome, x) in i.iter().filter(|(k, _)| k.ends_with(".apk")) { let d = ler(a, x)?; let j = itens(&d)?; if j.contains_key(LIB) || j.keys().any(|k| k.starts_with("assets/content/")) { let _ = nome; apks.push(d.into()) } } }
+        for (nome, x) in i.iter().filter(|(k, _)| k.ends_with(".apk")) { let d = ler(a, x)?; let j = itens(&d)?; if j.contains_key(LIB) || j.keys().any(|k| k.starts_with("assets/content/")) { apks.push(d.into()) } else if nome.contains("dpi") { imagens.push(d) } } }
     let (mut ver, mut cod, mut tem) = (String::new(), None, false);
     for a in &apks { conferir(a)?; let i = itens(a)?; let (p, v, c) = manifesto(&ler(a, i.get("AndroidManifest.xml").ok_or("APK sem manifesto")?)?)?;
         if p != "com.roblox.client" { return Err(format!("não é o aplicativo do Roblox: {p}")) } if *cod.get_or_insert(c) != c { return Err("os APKs são de versões diferentes".into()) }
@@ -125,6 +129,8 @@ pub fn extrair(b: &Path, arquivos: &[Vec<u8>]) -> R<String> {
     if !novo.join("assets/content").is_dir() { return Err("falta o APK principal (recursos do jogo)".into()) }
     let anterior = atual(b); let dest = r.join(&ver); if dest.exists() { io(std::fs::remove_dir_all(&dest), "trocar versão")? } io(std::fs::rename(&novo, &dest), "instalar")?;
     io(std::fs::write(r.join("atual.novo"), &ver), "gravar")?; io(std::fs::rename(r.join("atual.novo"), r.join("atual")), "gravar")?;
+    // o ícone é um extra: se falhar, a janela fica com o ícone da camada
+    if !Path::new("/.flatpak-info").exists() { let mut v: Vec<&[u8]> = apks.iter().map(|a| &a[..]).collect(); v.extend(imagens.iter().filter(|a| conferir(a).is_ok()).map(|a| &a[..])); match crate::icone::extrair(&v, &b.join(ICONE)) { Ok(()) => println!("[pacote] ícone oficial extraído"), Err(e) => println!("[pacote] sem o ícone oficial: {e}") } }
     // guarda também a versão anterior, que pode estar em uso por uma janela aberta
     for e in io(std::fs::read_dir(&r), "listar")?.flatten() { let q = e.file_name().to_string_lossy().into_owned(); if valida(&q) && q != ver && Some(&q) != anterior.as_ref() && e.path().join("libroblox.so").exists() { let _ = std::fs::remove_dir_all(e.path()); } }
     Ok(ver)
@@ -147,7 +153,8 @@ fn consultar(seg: &str) -> R<(String, String)> {
     if !o.status.success() { return Err(format!("sem resposta do site de download: {}", String::from_utf8_lossy(&o.stderr).trim())) } ofertas(&o.stdout).into_iter().next().ok_or("o site de download não oferece a versão x86_64".into())
 }
 fn baixar(b: &Path) -> R<String> {
-    fase("Procurando a versão mais recente do Roblox…"); let (v, u) = consultar("30")?; if atual(b).is_some_and(|a| versao(&a) >= versao(&v)) { return Ok(format!("{} (já é a mais recente)", atual(b).unwrap())) }
+    fase("Procurando a versão mais recente do Roblox…"); let (v, u) = consultar("30")?; // quem instalou antes da 0.3.9 ainda não tem o ícone oficial, e o APK não fica guardado
+    let falta = !b.join(ICONE).exists() && !Path::new("/.flatpak-info").exists() && atual(b).is_some_and(|a| a == v); if !falta && atual(b).is_some_and(|a| versao(&a) >= versao(&v)) { return Ok(format!("{} (já é a mais recente)", atual(b).unwrap())) }
     let r = b.join("roblox"); io(std::fs::create_dir_all(&r), "criar pasta")?; let (arq, cab) = (r.join(".baixando"), r.join(".cabecalho")); fase(&format!("Baixando o Roblox {v}…"));
     let mut p = curl().args(["--retry", "3", "--speed-limit", "1000", "--speed-time", "60", "-D"]).arg(&cab).arg("-o").arg(&arq).arg(&u).spawn().map_err(|e| format!("não consegui executar o curl: {e}"))?; CURL.store(p.id(), SeqCst); let mut dito = 0;
     let s = loop { if let Some(s) = io(p.try_wait(), "curl")? { break s }
@@ -158,7 +165,7 @@ fn baixar(b: &Path) -> R<String> {
 }
 /// --instalar: baixa (ou usa os arquivos dados) mostrando uma janela de progresso, se houver tela.
 pub fn instalar(arquivos: Vec<String>) -> i32 {
-    let faz = move || -> R<String> { let b = base(); io(std::fs::create_dir_all(&b), "criar pasta")?; if arquivos.is_empty() { baixar(&b) } else { let v: R<Vec<_>> = arquivos.iter().map(|a| io(std::fs::read(a), a)).collect(); extrair(&b, &v?) } };
+    let faz = move || -> R<String> { let b = base(); io(std::fs::create_dir_all(&b), "criar pasta")?; if arquivos.is_empty() { baixar(&b) } else { let v: R<Vec<_>> = arquivos.iter().map(|a| io(std::fs::read(a), a)).collect(); extrair(&b, &v?) }.inspect(|_| { let _ = crate::integra::atalho_do_jogo(); }) };
     static FIM: Mutex<Option<R<String>>> = Mutex::new(None); let t = std::thread::spawn(move || { let r = faz(); match &r { Ok(v) => fase(&format!("Roblox {v} pronto.")), Err(e) => { fase(&format!("Erro: {e}")) } } *FIM.lock().unwrap() = Some(r) });
     if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() { let _ = unsafe { janela(&FIM) }; }
     let _ = t.join(); let ok = matches!(&*FIM.lock().unwrap(), Some(Ok(_))); if ok { 0 } else { 1 }

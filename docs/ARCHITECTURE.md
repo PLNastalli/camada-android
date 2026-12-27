@@ -32,6 +32,7 @@
 | `painel.rs`, `quadro.rs`, `captura.rs` | overlay, drawing over the finished frame, screenshots and recording |
 | `chaveiro.rs` | session encryption with a key from the system keyring |
 | `integra.rs` | self-update, imports, Steam shortcut, hidden shortcut that gives the game window its own taskbar icon |
+| `icone.rs` | reads the official icon from the verified APK on the user's computer, for the game window (no Roblox image ships with this project) |
 | `links.rs` | `roblox://` links, handing them to an open window, Discord presence |
 
 ## Design notes
