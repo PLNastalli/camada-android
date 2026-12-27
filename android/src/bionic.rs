@@ -237,5 +237,7 @@ unsafe fn alias(n: &str) -> Option<usize> {
 }
 #[cfg(test)] mod t { use super::*;
     /// Uma thread executa um trecho enquanto outra acrescenta trechos na mesma página.
-    #[test] fn codigo_em_uso() { unsafe { let f: unsafe extern "C" fn() -> c_int = std::mem::transmute(code(&[0xb8, 7, 0, 0, 0, 0xc3])); let fim = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)); let g = fim.clone(); let h = std::thread::spawn(move || { let mut n = 0u64; while !g.load(std::sync::atomic::Ordering::SeqCst) { assert_eq!(f(), 7); n += 1 } n });
+    #[test] fn codigo_em_uso() { unsafe { let f: unsafe extern "C" fn() -> c_int = std::mem::transmute(code(&[0xb8, 7, 0, 0, 0, 0xc3])); let fim = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)); let comecou = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)); let (g, c) = (fim.clone(), comecou.clone()); let h = std::thread::spawn(move || { let mut n = 0u64; while !g.load(std::sync::atomic::Ordering::SeqCst) { assert_eq!(f(), 7); n += 1; if n == 1 { c.store(true, std::sync::atomic::Ordering::SeqCst) } } n });
+        // numa máquina ocupada, a thread pode demorar a começar: sem esta espera, o teste acabava antes dela
+        while !comecou.load(std::sync::atomic::Ordering::SeqCst) && !h.is_finished() { std::thread::yield_now() }
         for i in 0..3000u32 { let x: unsafe extern "C" fn() -> u32 = std::mem::transmute(code(&[&[0xb8][..], &i.to_le_bytes(), &[0xc3]].concat())); assert_eq!(x(), i) } fim.store(true, std::sync::atomic::Ordering::SeqCst); assert!(h.join().unwrap() > 0); } } }
