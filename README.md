@@ -15,7 +15,7 @@ English · [Português](README.pt-BR.md)
 </div>
 
 > [!WARNING]
-> Unofficial project, not affiliated with or endorsed by Roblox Corporation. Using an unofficial client may have consequences for your account, so try it with a secondary account first.
+> Unofficial project, not affiliated with or endorsed by Roblox Corporation. Its only purpose is compatibility: playing the original Roblox on Linux. Using an unofficial client may have consequences for your account, so try it with a secondary account first.
 
 Roblox ships an x86-64 build of its Android app. camada-android ("Android layer" in Portuguese) loads that library directly into a Linux process and provides the parts of Android it expects: the C library differences, the Java side, the window, graphics, sound and input. It is written in Rust with no third-party crates. The launcher is a separate Rust program built with [GPUI](https://crates.io/crates/gpui).
 
@@ -81,6 +81,18 @@ CI also checks that the program finds its libraries on Ubuntu, Debian, Fedora an
 
 **Out of scope:** bypassing anti-cheat, Play Integrity or device attestation. The device identifies itself as "Linux PC", and contributions of that kind will not be accepted.
 
+## No executors, no cheats
+
+This project doesn't support script executors, injectors or cheats of any kind, and the official build is made to refuse them:
+
+- **Only the original engine:** every time the game opens, the engine on disk is checked again against Roblox Corporation's signature. A changed copy doesn't open, and Roblox is downloaded again. The other game files are compared with the signed package too.
+- **No outside code:** libraries that weren't installed by the system are kept out of the program. MangoHud, GameMode and OBS installed by your distribution keep working. Steam's overlay, which lives in your home folder, doesn't load.
+- **A closed process:** the game's process is marked as closed to other programs, as Android does with store apps, and leaves no memory dumps.
+
+There is no option to turn this off, and every release has to pass a test of it (`conferir-protecao.sh`) before it is published. It doesn't touch Roblox or its anti-cheat, doesn't look at your other programs and sends nothing.
+
+This has limits. The code is open, so a modified copy can remove these checks, and someone who controls the computer, as its administrator or with debugging tools, can get around them. Such copies are not this project. See [SECURITY.md](SECURITY.md) for the full policy.
+
 ## Where Roblox comes from
 
 This repository contains no Roblox files. Roblox doesn't offer the APK as a direct download, so it comes from APKPure, a third-party site. It is installed only if its APK v2 signature covers the whole file and was made with Roblox Corporation's certificate. A modified APK is rejected, and the files are used unchanged. To use an APK you already have:
@@ -88,6 +100,8 @@ This repository contains no Roblox files. Roblox doesn't offer the APK as a dire
 ```sh
 camada-android --apk=base.apk --apk=split_config.x86_64.apk
 ```
+
+Copies of Roblox installed before camada-android 0.3.13 don't have the proof of the signature, so Roblox is downloaded once more (about 240 MB) the first time you open the game.
 
 New versions are checked once a day, or once an hour while Roblox is older than 2.750 or after a check that failed, because on a 16 GB card those versions left only 64 MB for textures. The previous one is kept: if a new version fails to run for 10 seconds in two launches, the old one comes back and the launcher says so. Closing the window yourself early doesn't count. You can also go back with `--voltar-versao`.
 
@@ -192,7 +206,7 @@ You only need Rust from [rustup](https://rustup.rs); no gcc.
 ./instalar.sh --compilar # build and install
 ```
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it works and [CONTRIBUTING.md](CONTRIBUTING.md) how to help. The code and its comments are in Portuguese.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it works and [CONTRIBUTING.md](CONTRIBUTING.md) how to help. The engine only opens the Roblox installed by `--instalar` or `--apk=`, in builds of your own too. The code and its comments are in Portuguese.
 
 ## Similar projects
 

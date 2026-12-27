@@ -4,7 +4,7 @@
 
 Roda no Linux x86-64 o app **Android** oficial do Roblox, sem emulador, sem Android e sem Wine.
 
-> **Projeto não oficial**, sem vínculo com a Roblox Corporation. Usar um cliente não oficial pode ter consequências para a sua conta: prefira testar com uma conta secundária.
+> **Projeto não oficial**, sem vínculo com a Roblox Corporation nem aprovação dela. O único objetivo é a compatibilidade: jogar o Roblox original no Linux. Usar um cliente não oficial pode ter consequências para a sua conta: prefira testar com uma conta secundária.
 
 ## Instalar
 
@@ -38,6 +38,20 @@ Os pacotes de cada distribuição estão no [README em inglês](README.md#instal
 - **Taxa de quadros máxima (FPS)** em Desempenho no launcher. A meta experimental é 240 por padrão. Selecione Jogo ou use `CAMADA_FPS=0` para desativar. Reinicie o jogo e confira com F8. O cliente ainda pode ficar em 60 FPS. Após o primeiro quadro e nas atualizações de configurações, a camada baixa o documento GoogleAndroidApp do Roblox via curl, descompacta com libzstd.so.1 e solicita a meta via `DFIntTaskSchedulerTargetFps`, seguindo a abordagem do [Cordial](https://github.com/luohoa97/cordial).
 
 Não contorna anti-cheat, Play Integrity nem atestado de aparelho, e contribuições nesse sentido não serão aceitas.
+
+## Sem executores e sem trapaça
+
+O projeto não apoia executores de script, injetores nem trapaças de nenhum tipo, e o programa oficial é feito para recusar isso:
+
+- **Só o motor original:** a cada abertura, o motor que está no disco é conferido de novo contra a assinatura da Roblox Corporation. Uma cópia alterada não abre, e o Roblox é baixado outra vez. Os outros arquivos do jogo também são comparados com o pacote assinado.
+- **Nada de código de fora:** bibliotecas que não foram instaladas pelo sistema ficam fora do programa. O MangoHud, o GameMode e o OBS instalados pela sua distribuição continuam funcionando. A sobreposição da Steam, que fica na sua pasta pessoal, não carrega.
+- **Processo fechado:** o processo do jogo é marcado como fechado para outros programas, como o Android faz com os aplicativos de loja, e não deixa despejos de memória.
+
+Não há opção para desligar, e toda versão precisa passar por um teste disso (`conferir-protecao.sh`) antes de ser publicada. A proteção não mexe no Roblox nem no anti-cheat dele, não olha os seus outros programas e não envia nada.
+
+Isso tem limites. O código é aberto, então uma cópia modificada pode tirar essas travas, e quem controla o computador, como administrador ou com ferramentas de depuração, consegue contorná-las. Essas cópias não são este projeto. A política completa está no [SECURITY.md](SECURITY.md).
+
+Quem instalou o Roblox antes do camada-android 0.3.13 vai baixá-lo mais uma vez (cerca de 240 MB) na primeira abertura, porque aquela cópia não tem a prova da assinatura.
 
 ## Seus dados
 
