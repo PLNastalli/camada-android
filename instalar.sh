@@ -23,8 +23,10 @@ if [ "${1:-}" = --compilar ]; then
 else
   U="https://github.com/$REPO/releases/latest/download"
   for f in camada-android SHA256SUMS; do curl -fsSL --proto '=https' "$U/$f" -o "$T/$f"; done
-  (cd "$T" && sha256sum -c --quiet SHA256SUMS)
+  # a lista também traz o AppImage e o Flatpak: confere só o que foi baixado, e exige que ele esteja nela
+  (cd "$T" && grep -E '^[0-9a-f]{64} [ *]camada-android$' SHA256SUMS > soma && sha256sum -c --quiet soma) || { echo "O arquivo baixado não confere com a soma publicada; nada foi trocado."; exit 1; }
 fi
+chmod +x "$T/camada-android"
 "$T/camada-android" --ajuda >/dev/null || { echo "O programa novo não abre neste sistema; nada foi trocado."; exit 1; }
 [ -x "$BIN" ] && ! cmp -s "$BIN" "$T/camada-android" && cp -p "$BIN" "$BIN.anterior"
 install -Dm755 "$T/camada-android" "$BIN"
