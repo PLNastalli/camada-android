@@ -128,7 +128,7 @@ pub fn duracao(s: u64) -> String { match s { 0..=59 => "menos de 1 min".into(), 
 
 /// Abre o jogo e devolve o processo; o que ele escreve fica em launcher/ultimo.log.
 pub fn jogar(perfil: &str, link: Option<&str>) -> Result<std::process::Child, String> {
-    let l = std::fs::File::create(guardados().join("ultimo.log")).map_err(|e| e.to_string())?; let l2 = l.try_clone().map_err(|e| e.to_string())?; let mut c = Command::new(motor());
+    let l = std::fs::File::create(guardados().join("ultimo.log")).map_err(|e| e.to_string())?; let l2 = l.try_clone().map_err(|e| e.to_string())?; let mut c = Command::new(motor()); c.arg("--jogar");
     if perfil != "principal" { c.arg(format!("--perfil={perfil}")); } if let Some(u) = link { c.arg(u); }
     // token de ativação que era do launcher não serve para o jogo
     c.env_remove("XDG_ACTIVATION_TOKEN").stdin(Stdio::null()).stdout(l).stderr(l2).spawn().map_err(|e| format!("Não consegui abrir o camada-android: {e}"))

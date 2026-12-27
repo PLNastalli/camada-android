@@ -20,6 +20,11 @@ fn soltar_fps(files: &str) {
     let n = t.replacen("<int name=\"FramerateCap\">-1</int>", "<int name=\"FramerateCap\">240</int>", 1);
     if n != t { let tmp = format!("{p}.novo"); if std::fs::write(&tmp, n).and_then(|_| std::fs::rename(&tmp, &p)).is_ok() { println!("[5] limite de FPS do Roblox: 240") } }
 }
+/// O motor só grava as opções do menu (volume, sensibilidade, gráficos) quando a partida é encerrada. Fechar a janela no meio dela sai da partida primeiro e espera a gravação.
+unsafe fn encerrar(act: R, h: i64, files: &str) { if crate::jogo::jogando() { let p = format!("{files}/appData/GlobalBasicSettings_13.xml"); let q = || std::fs::metadata(&p).and_then(|m| m.modified()).ok(); let antes = q(); let t = std::time::Instant::now();
+        n!(&format!("{GL}.nativeAppBridgeV2LeaveGame"), class(GL); ; ()); while q() == antes && t.elapsed().as_millis() < 3000 { android::poll_once(20, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()); }
+        println!("[7] opções do Roblox: {} em {:?}", if q() == antes { "o motor não gravou" } else { "gravadas" }, t.elapsed()) }
+    n!(&format!("{GA}.onPauseNative"), act; h => i64; ()); n!(&format!("{GA}.onStopNative"), act; h => i64; ()); std::thread::sleep(std::time::Duration::from_millis(150)) }
 /// Aplica o perfil escolhido no launcher uma vez a cada troca; depois disso vale o que for mudado no menu do Roblox.
 fn perfil_grafico(d: &crate::java::Dirs) { let q = std::env::var("CAMADA_PERFIL_GRAFICO").unwrap_or_default(); let m = format!("{}/perfil-grafico", d.data); if q == std::fs::read_to_string(&m).unwrap_or_default() { return }
     let p = format!("{}/appData/GlobalBasicSettings_13.xml", d.files); if let Some(n) = std::fs::read_to_string(&p).ok().and_then(|t| crate::ajustes::graficos(&t, &q)) { let tmp = format!("{p}.novo"); if std::fs::write(&tmp, n).and_then(|_| std::fs::rename(&tmp, &p)).is_err() { return } println!("[5] perfil gráfico: {q}") } else if !matches!(q.as_str(), "" | "manual") { return } let _ = std::fs::write(m, q); }
@@ -116,7 +121,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
             crate::plugins::avisar("fps", &format!("{{\"evento\":\"fps\",\"fps\":{:.0}}}", (q - medida.1) as f32 / medida.0.elapsed().as_secs_f32()));
             medida = (std::time::Instant::now(), q, medida.2 + 1) }
         android::poll_once(4, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
-        if segundos.is_some_and(|s| t0.elapsed().as_secs() >= s) { web::fechar(); web::salvar(); println!("[7] tempo de teste encerrado; {:.0} FPS nos últimos segundos", (crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) - marca.0) as f32 / marca.1.elapsed().as_secs_f32()); return }
+        if segundos.is_some_and(|s| t0.elapsed().as_secs() >= s) { encerrar(act, h, &d.files); web::fechar(); web::salvar(); println!("[7] tempo de teste encerrado; {:.0} FPS nos últimos segundos", (crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) - marca.0) as f32 / marca.1.elapsed().as_secs_f32()); return }
         // --testar-captura: uma imagem e um vídeo curto, sem ninguém no teclado
         if ensaio > 0 && pronto { let s = t0.elapsed().as_secs(); match ensaio { 1 if s >= 14 => { ensaio = 2; crate::captura::foto(); crate::captura::alternar_gravacao() } 2 if s >= 20 => { ensaio = 0; crate::captura::alternar_gravacao() } _ => {} } }
         if pronto && salvo.elapsed().as_secs() >= 30 { salvo = std::time::Instant::now(); web::salvar(); crate::jogo::salvar() }
@@ -150,7 +155,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
         if let Some((_, b, _, c)) = &caixa { if pintado.elapsed().as_millis() >= 250 { pintado = std::time::Instant::now(); janela::editar(Some(c), b) } }
         let z = janela::escala(); for ev in janela::eventos() {
             match ev {
-                Ev::Close => { n!(&ga("onPauseNative"), act; h => i64; ()); web::fechar(); web::salvar(); println!("[7] janela fechada"); return }
+                Ev::Close => { encerrar(act, h, &d.files); web::fechar(); web::salvar(); println!("[7] janela fechada"); return }
                 Ev::Size(..) => mudou = Some(std::time::Instant::now()),
                 Ev::Focus(on) => { foco = on; (alt, shift) = (false, false); crate::jogo::FOCO.store(on, std::sync::atomic::Ordering::SeqCst); n!(&ga("onWindowFocusChangedNative"), act; h => i64, on as u8 => u8; ()); }
                 _ if !pronto => {}

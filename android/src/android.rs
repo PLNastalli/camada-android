@@ -46,7 +46,9 @@ pub unsafe extern "C" fn poll_once(t: c_int, ofd: *mut c_int, oev: *mut c_int, o
     let out = |fd: c_int, ev: c_int, r: Req| { if !ofd.is_null() { *ofd = fd } if !oev.is_null() { *oev = ev } if !od.is_null() { *od = r.data as P } r.ident };
     if let Some((fd, ev, r)) = l.pend.lock().unwrap().pop() { return out(fd, ev, r) }
     let mut ev = [EpEv { ev: 0, data: 0 }; 16];
-    let n = epoll_wait(l.ep, ev.as_mut_ptr(), 16, t);
+    // o laço de entrada do motor pergunta sem esperar e sem descanso: depois de 50 respostas vazias seguidas, cada pergunta espera até 1 ms (um evento acorda na hora)
+    thread_local!(static VAZIAS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }); let calmo = t == 0 && VAZIAS.get() >= 50;
+    let n = epoll_wait(l.ep, ev.as_mut_ptr(), 16, if calmo { 1 } else { t }); VAZIAS.set(if n == 0 && t == 0 { VAZIAS.get().saturating_add(1) } else { 0 });
     if n == 0 { return -3 } if n < 0 { return if *__errno_location() == 4 { -1 } else { -4 } }
     let mut res = -1;
     for e in &ev[..n as usize] {
