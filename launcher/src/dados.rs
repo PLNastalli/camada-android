@@ -69,6 +69,8 @@ pub fn contas() -> Vec<Conta> {
     n.sort(); v.extend(n.iter().map(|n| conta(n))); v
 }
 pub fn nome_ok(n: &str) -> bool { !n.is_empty() && n.len() <= 32 && n != "principal" && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
+/// O motor desistiu de uma versão que não abria: conta uma vez só.
+pub fn voltou() -> Option<String> { let p = base().join("roblox/voltou"); let t = std::fs::read_to_string(&p).ok()?; let _ = std::fs::remove_file(p); let (a, v) = t.trim().split_once(' ')?; Some(format!("O Roblox {a} falhou ao abrir duas vezes, então voltei para o {v}. Para tentar de novo: Ajustes, Ferramentas, Voltar versão.")) }
 /// A versão que o motor abre. Depois de "Voltar versão" não é a maior instalada.
 pub fn roblox() -> Option<String> { roblox_em(&base().join("roblox")) }
 fn roblox_em(r: &Path) -> Option<String> {
@@ -151,10 +153,12 @@ pub fn jogar(perfil: &str, link: Option<&str>) -> Result<std::process::Child, St
     // token de ativação que era do launcher não serve para o jogo
     c.env_remove("XDG_ACTIVATION_TOKEN").stdin(Stdio::null()).stdout(l).stderr(l2).spawn().map_err(|e| format!("Não consegui abrir o camada-android: {e}"))
 }
+/// O endereço de um soquete tem no máximo 107 letras: numa pasta com caminho maior, vai pelo descritor dela.
+fn ligar(pasta: &Path) -> std::io::Result<std::os::unix::net::UnixStream> { use std::os::unix::{ffi::OsStrExt, net::UnixStream}; let p = pasta.join("camada.sock"); if p.as_os_str().as_bytes().len() < 108 { return UnixStream::connect(p) } let d = std::fs::File::open(pasta)?; UnixStream::connect(format!("/proc/self/fd/{}/camada.sock", std::os::fd::AsRawFd::as_raw_fd(&d))) }
 /// Fala com o Roblox já aberto nesta conta (vazio: chama a janela; "fechar": encerra). false: não há nenhum.
-pub fn aberto(pasta: &Path, pedido: &str) -> bool { use std::io::Write; std::os::unix::net::UnixStream::connect(pasta.join("camada.sock")).is_ok_and(|mut s| { let _ = s.write_all(pedido.as_bytes()); true }) }
+pub fn aberto(pasta: &Path, pedido: &str) -> bool { use std::io::Write; ligar(pasta).is_ok_and(|mut s| { let _ = s.write_all(pedido.as_bytes()); true }) }
 /// Pede para fechar e espera a janela sair (ela grava as opções do Roblox antes).
-pub fn fechar(pasta: &Path) -> bool { if !aberto(pasta, "fechar") { return true } for _ in 0..80 { std::thread::sleep(std::time::Duration::from_millis(100)); if std::os::unix::net::UnixStream::connect(pasta.join("camada.sock")).is_err() { return true } } false }
+pub fn fechar(pasta: &Path) -> bool { if !aberto(pasta, "fechar") { return true } for _ in 0..80 { std::thread::sleep(std::time::Duration::from_millis(100)); if ligar(pasta).is_err() { return true } } false }
 pub fn motivo() -> String {
     let t = std::fs::read(guardados().join("ultimo.log")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     t.lines().rev().find_map(|l| l.strip_prefix("erro: ")).map(String::from).unwrap_or("O Roblox fechou com erro. Veja o relatório em Ajustes, Ferramentas.".into())

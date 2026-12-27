@@ -113,7 +113,8 @@ pub fn atual(b: &Path) -> Option<String> { let v = std::fs::read_to_string(b.joi
 fn io<T>(r: std::io::Result<T>, q: &str) -> R<T> { r.map_err(|e| format!("{q}: {e}")) }
 
 /// Confere e extrai um .apk, um .xapk/.apkm ou um conjunto de APKs divididos. Nada é extraído antes de todas as assinaturas conferirem.
-pub fn extrair(b: &Path, arquivos: &[Vec<u8>]) -> R<String> {
+/// `minima`: a versão anunciada pelo servidor. Um Roblox antigo também tem assinatura válida.
+pub fn extrair(b: &Path, arquivos: &[Vec<u8>], minima: Option<&str>) -> R<String> {
     fase("Conferindo a assinatura da Roblox…"); let mut apks: Vec<std::borrow::Cow<[u8]>> = vec![]; let mut imagens = vec![];
     for a in arquivos { let i = itens(a)?; if i.contains_key("AndroidManifest.xml") { apks.push(a[..].into()); continue }
         for (nome, x) in i.iter().filter(|(k, _)| k.ends_with(".apk")) { let d = ler(a, x)?; let j = itens(&d)?; if j.contains_key(LIB) || j.keys().any(|k| k.starts_with("assets/content/")) { apks.push(d.into()) } else if nome.contains("dpi") { imagens.push(d) } } }
@@ -122,12 +123,15 @@ pub fn extrair(b: &Path, arquivos: &[Vec<u8>]) -> R<String> {
         if p != "com.roblox.client" { return Err(format!("não é o aplicativo do Roblox: {p}")) } if *cod.get_or_insert(c) != c { return Err("os APKs são de versões diferentes".into()) }
         if valida(&v) { ver = v } tem |= i.contains_key(LIB); }
     if !tem { return Err("este pacote não tem a versão x86_64".into()) } if ver.is_empty() { return Err("falta o APK principal".into()) }
+    if minima.is_some_and(|m| versao(&ver) < versao(m)) { return Err(format!("o servidor anunciou o Roblox {} e entregou o {ver}, mais antigo; nada foi instalado", minima.unwrap_or_default())) }
     fase("Extraindo…"); let r = b.join("roblox"); let novo = r.join(".novo"); let _ = std::fs::remove_dir_all(&novo); io(std::fs::create_dir_all(&novo), "criar pasta")?;
     for a in &apks { for (nome, i) in itens(a)? { let dest = if nome == LIB { "libroblox.so" } else if nome.starts_with("assets/") && !nome.ends_with('/') { &nome } else { continue };
         if nome.contains('\\') || nome.contains('\0') || nome.split('/').any(|p| matches!(p, "" | "." | "..")) { return Err(format!("nome suspeito no APK: {nome}")) }
         let p = novo.join(dest); io(std::fs::create_dir_all(p.parent().unwrap()), "criar pasta")?; io(std::fs::write(&p, ler(a, &i)?), "gravar")?; } }
     if !novo.join("assets/content").is_dir() { return Err("falta o APK principal (recursos do jogo)".into()) }
-    let anterior = atual(b); let dest = r.join(&ver); if dest.exists() { io(std::fs::remove_dir_all(&dest), "trocar versão")? } io(std::fs::rename(&novo, &dest), "instalar")?;
+    // grava de verdade no disco antes de apontar para lá: uma queda de energia deixaria arquivos vazios
+    if let Ok(f) = std::fs::File::open(&novo) { unsafe { crate::c::syncfs(std::os::fd::AsRawFd::as_raw_fd(&f)); } }
+    let anterior = atual(b); let dest = r.join(&ver); if dest.exists() { io(renovar(&novo, &dest), "instalar")?; let _ = std::fs::remove_dir_all(&novo); } else { io(std::fs::rename(&novo, &dest), "instalar")? }
     io(std::fs::write(r.join("atual.novo"), &ver), "gravar")?; io(std::fs::rename(r.join("atual.novo"), r.join("atual")), "gravar")?;
     // o ícone é um extra: se falhar, a janela fica com o ícone da camada
     if !Path::new("/.flatpak-info").exists() { let mut v: Vec<&[u8]> = apks.iter().map(|a| &a[..]).collect(); v.extend(imagens.iter().filter(|a| conferir(a).is_ok()).map(|a| &a[..])); match crate::icone::extrair(&v, &b.join(ICONE)) { Ok(()) => println!("[pacote] ícone oficial extraído"), Err(e) => println!("[pacote] sem o ícone oficial: {e}") } }
@@ -135,6 +139,10 @@ pub fn extrair(b: &Path, arquivos: &[Vec<u8>]) -> R<String> {
     for e in io(std::fs::read_dir(&r), "listar")?.flatten() { let q = e.file_name().to_string_lossy().into_owned(); if valida(&q) && q != ver && Some(&q) != anterior.as_ref() && e.path().join("libroblox.so").exists() { let _ = std::fs::remove_dir_all(e.path()); } }
     Ok(ver)
 }
+
+/// Reinstala por cima da mesma versão, que pode estar em uso: troca só os arquivos diferentes, um a um, sem que falte nenhum no meio do caminho.
+fn renovar(de: &Path, para: &Path) -> std::io::Result<()> { std::fs::create_dir_all(para)?; for e in std::fs::read_dir(de)? { let e = e?; let (a, d) = (e.path(), para.join(e.file_name())); if e.file_type()?.is_dir() { if d.exists() && !d.is_dir() { std::fs::remove_file(&d)? } renovar(&a, &d)? } else {
+    let igual = std::fs::metadata(&d).is_ok_and(|m| m.is_file() && e.metadata().is_ok_and(|n| n.len() == m.len())) && std::fs::read(&a)? == std::fs::read(&d)?; if !igual { if d.is_dir() { std::fs::remove_dir_all(&d)? } std::fs::rename(&a, &d)? } } } Ok(()) }
 
 // ---- download
 static FASE: Mutex<String> = Mutex::new(String::new()); static FEITO: AtomicU64 = AtomicU64::new(0); static TOTAL: AtomicU64 = AtomicU64::new(0); static CURL: AtomicU32 = AtomicU32::new(0);
@@ -161,11 +169,11 @@ fn baixar(b: &Path) -> R<String> {
         let t = std::fs::read_to_string(&cab).unwrap_or_default().lines().rev().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok()).unwrap_or(0); let f = std::fs::metadata(&arq).map_or(0, |m| m.len());
         TOTAL.store(t, SeqCst); FEITO.store(f, SeqCst); if t > 0 && f * 10 / t > dito { dito = f * 10 / t; println!("[pacote] {}% de {} MB", f * 100 / t, t / 1_000_000) } std::thread::sleep(std::time::Duration::from_millis(150)) };
     CURL.store(0, SeqCst); TOTAL.store(0, SeqCst); let _ = std::fs::remove_file(&cab); let d = if s.success() { io(std::fs::read(&arq), "ler o download") } else { Err("o download falhou; confira a internet e tente de novo".into()) };
-    let _ = std::fs::remove_file(&arq); extrair(b, &[d?])
+    let _ = std::fs::remove_file(&arq); extrair(b, &[d?], Some(&v))
 }
 /// --instalar: baixa (ou usa os arquivos dados) mostrando uma janela de progresso, se houver tela.
 pub fn instalar(arquivos: Vec<String>) -> i32 {
-    let faz = move || -> R<String> { let b = base(); io(std::fs::create_dir_all(&b), "criar pasta")?; if arquivos.is_empty() { baixar(&b) } else { let v: R<Vec<_>> = arquivos.iter().map(|a| io(std::fs::read(a), a)).collect(); extrair(&b, &v?) }.inspect(|_| { let _ = crate::integra::atalho_do_jogo(false); }) };
+    let faz = move || -> R<String> { let b = base(); io(std::fs::create_dir_all(&b), "criar pasta")?; if arquivos.is_empty() { baixar(&b) } else { let v: R<Vec<_>> = arquivos.iter().map(|a| io(std::fs::read(a), a)).collect(); extrair(&b, &v?, None) }.inspect(|_| { let _ = crate::integra::atalho_do_jogo(false); }) };
     static FIM: Mutex<Option<R<String>>> = Mutex::new(None); let t = std::thread::spawn(move || { let r = faz(); match &r { Ok(v) => fase(&format!("Roblox {v} pronto.")), Err(e) => { fase(&format!("Erro: {e}")) } } *FIM.lock().unwrap() = Some(r) });
     if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() { let _ = unsafe { janela(&FIM) }; }
     let _ = t.join(); let ok = matches!(&*FIM.lock().unwrap(), Some(Ok(_))); if ok { 0 } else { 1 }
@@ -193,14 +201,17 @@ pub fn voltar(b: &Path) -> R<String> { let (a, o) = (atual(b).ok_or("o Roblox n�
     io(std::fs::write(r.join("recusada"), &a), "gravar")?; io(std::fs::write(r.join("atual.novo"), &o), "gravar")?; io(std::fs::rename(r.join("atual.novo"), r.join("atual")), "gravar")?; let _ = std::fs::remove_file(r.join("tentativas")); Ok(o) }
 fn recusada(b: &Path, v: &str) -> bool { std::fs::read_to_string(b.join("roblox/recusada")).is_ok_and(|r| r.trim() == v) }
 /// Conta as aberturas de uma versão que nunca chegou a funcionar por 10 s. Depois de duas, volta para a anterior.
-fn vigiar(b: &Path, dados: &Path) { let Some(a) = atual(b) else { return }; let t = b.join("roblox/tentativas"); let boa = b.join("roblox/boa"); let e = |p: &Path| std::fs::read_to_string(p).is_ok_and(|v| v == a); if e(&boa) || e(&dados.join("versao-boa")) { let _ = std::fs::write(boa, &a); let _ = std::fs::remove_file(t); return }
+/// Fechar a janela cedo, com o jogo já desenhando, não é falha: o motor deixa "fechou" nos dados.
+fn vigiar(b: &Path, dados: &Path) { let Some(a) = atual(b) else { return }; let t = b.join("roblox/tentativas"); let boa = b.join("roblox/boa"); let e = |p: &Path| std::fs::read_to_string(p).is_ok_and(|v| v == a); if e(&boa) || e(&dados.join("versao-boa")) { let _ = std::fs::write(boa, &a); let _ = std::fs::remove_file(t); return } if std::fs::remove_file(dados.join("fechou")).is_ok() { let _ = std::fs::remove_file(&t); }
     let n = std::fs::read_to_string(&t).ok().and_then(|x| x.strip_prefix(&format!("{a} "))?.parse::<u32>().ok()).unwrap_or(0);
-    if n >= 2 && outra(b).is_some_and(|o| versao(&o) < versao(&a)) { match voltar(b) { Ok(v) => { eprintln!("[pacote] o Roblox {a} não funcionou em {n} tentativas; voltando para o {v}"); return } Err(e) => eprintln!("[pacote] {e}") } } let _ = std::fs::write(t, format!("{a} {}", n + 1)); }
+    if n >= 2 && outra(b).is_some_and(|o| versao(&o) < versao(&a)) { match voltar(b) { Ok(v) => { eprintln!("[pacote] o Roblox {a} não funcionou em {n} tentativas; voltando para o {v}"); let _ = std::fs::write(b.join("roblox/voltou"), format!("{a} {v}")); return } Err(e) => eprintln!("[pacote] {e}") } } let _ = std::fs::write(t, format!("{a} {}", n + 1)); }
 pub fn dados() -> PathBuf { std::env::var_os("CAMADA_DADOS").map(PathBuf::from).unwrap_or_else(|| base().join("dados")) }
-/// Abertura normal: instala na primeira vez, procura versão nova uma vez por dia (em toda abertura até o 2.750, que corrige as texturas; ver vulkan.rs) e devolve a pasta da versão. Sem internet, usa a que já tem.
+/// Já é hora de procurar versão nova? Uma consulta que falhou (sem internet, por exemplo) não vale pelo dia inteiro.
+fn vencida(idade: Option<u64>, marca: &str, atual: &str) -> bool { idade.is_none_or(|s| s >= if marca == "falhou" || versao(atual) < vec![2, 750] { 3600 } else { 86400 }) }
+/// Abertura normal: instala na primeira vez, procura versão nova uma vez por dia (uma vez por hora até o 2.750, que corrige as texturas; ver vulkan.rs) e devolve a pasta da versão. Sem internet, usa a que já tem.
 pub fn preparar() -> R<PathBuf> {
-    let b = base(); let marca = b.join("roblox/verificado"); let filho = || { let _ = std::env::current_exe().and_then(|e| std::process::Command::new(e).arg("--instalar").status()); }; let recente = std::fs::metadata(&marca).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() < 86400);
-    match atual(&b) { None => filho(), Some(a) if (!recente || versao(&a) < vec![2, 750]) && std::env::var_os("CAMADA_SEM_ATUALIZAR").is_none() => { let _ = std::fs::write(&marca, ""); if let Ok((v, _)) = consultar("6") { if versao(&v) > versao(&a) && !recusada(&b, &v) { filho() } } } _ => {} }
+    let b = base(); let marca = b.join("roblox/verificado"); let filho = || { let _ = std::env::current_exe().and_then(|e| std::process::Command::new(e).arg("--instalar").status()); }; let idade = std::fs::metadata(&marca).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|t| t.as_secs());
+    match atual(&b) { None => filho(), Some(a) if vencida(idade, &std::fs::read_to_string(&marca).unwrap_or_default(), &a) && std::env::var_os("CAMADA_SEM_ATUALIZAR").is_none() => { let q = consultar("6"); let _ = std::fs::write(&marca, if q.is_ok() { "" } else { "falhou" }); if let Ok((v, _)) = q { if versao(&v) > versao(&a) && !recusada(&b, &v) { filho() } } } _ => {} }
     vigiar(&b, &dados()); let v = atual(&b).ok_or("o Roblox não foi instalado")?; let _ = crate::java::VERSAO.set(v.clone()); Ok(b.join("roblox").join(v))
 }
 
@@ -211,11 +222,16 @@ pub fn preparar() -> R<PathBuf> {
     #[test] fn cripto_do_sistema() { provar_cripto().unwrap() }
     #[test] fn zip_e_recusas() { let z = zip(&[("a/b.txt", b"oi"), ("AndroidManifest.xml", b"x")]); let i = itens(&z).unwrap(); assert_eq!(ler(&z, &i["a/b.txt"]).unwrap(), b"oi"); assert!(conferir(&z).unwrap_err().contains("assinatura"));
         for k in 0..z.len() { let _ = itens(&z[..k]).map(|_| ()); let _ = conferir(&z[..k]); let _ = manifesto(&z[k..]); } assert!(itens(&zip(&[("a", b""), ("a", b"")])).is_err());
-        let d = std::env::temp_dir().join(format!("camada-teste-{}", std::process::id())); assert!(extrair(&d, &[z]).is_err()); assert!(extrair(&d, &[zip(&[("x", b"")])]).is_err()); assert!(!d.exists()); }
+        let d = std::env::temp_dir().join(format!("camada-teste-{}", std::process::id())); assert!(extrair(&d, &[z], None).is_err()); assert!(extrair(&d, &[zip(&[("x", b"")])], None).is_err()); assert!(!d.exists()); }
     #[test] fn sha_e_versoes() { assert_eq!(hex(&sha256(&[b"a", b"bc"]).unwrap()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"); assert!(versao("2.750.1") > versao("2.749.1427") && versao("2.1000") > versao("2.999")); for v in ["", "..", "2..1", "../x", "2.a"] { assert!(!valida(v), "{v}") } }
     #[test] fn volta_de_versao() { let b = std::env::temp_dir().join(format!("camada-volta-{}", std::process::id())); let r = b.join("roblox"); for v in ["2.10.1", "2.9.1"] { std::fs::create_dir_all(r.join(v).join("assets/content")).unwrap(); std::fs::write(r.join(v).join("libroblox.so"), "").unwrap(); } std::fs::write(r.join("atual"), "2.10.1").unwrap();
         vigiar(&b, &b); vigiar(&b, &b); assert_eq!(atual(&b).unwrap(), "2.10.1"); std::fs::write(b.join("versao-boa"), "2.10.1").unwrap(); vigiar(&b, &b); std::fs::remove_file(b.join("versao-boa")).unwrap(); std::fs::remove_file(r.join("boa")).unwrap(); vigiar(&b, &b); vigiar(&b, &b); assert_eq!(atual(&b).unwrap(), "2.10.1"); vigiar(&b, &b);
         assert_eq!(atual(&b).unwrap(), "2.9.1"); assert!(recusada(&b, "2.10.1") && !recusada(&b, "2.11.1")); for _ in 0..4 { vigiar(&b, &b) } assert_eq!(atual(&b).unwrap(), "2.9.1"); assert_eq!(voltar(&b).unwrap(), "2.10.1"); std::fs::remove_dir_all(&b).unwrap(); }
+    #[test] fn fechar_cedo_nao_e_falha() { let b = std::env::temp_dir().join(format!("camada-cedo-{}", std::process::id())); let r = b.join("roblox"); for v in ["2.10.1", "2.9.1"] { std::fs::create_dir_all(r.join(v).join("assets/content")).unwrap(); std::fs::write(r.join(v).join("libroblox.so"), "").unwrap(); } std::fs::write(r.join("atual"), "2.10.1").unwrap();
+        for _ in 0..5 { vigiar(&b, &b); std::fs::write(b.join("fechou"), "").unwrap() } assert_eq!(atual(&b).unwrap(), "2.10.1"); assert!(!r.join("voltou").exists()); for _ in 0..3 { vigiar(&b, &b) } assert_eq!(atual(&b).unwrap(), "2.9.1"); assert_eq!(std::fs::read_to_string(r.join("voltou")).unwrap(), "2.10.1 2.9.1"); std::fs::remove_dir_all(&b).unwrap(); }
+    #[test] fn reinstala_por_cima() { let d = std::env::temp_dir().join(format!("camada-renova-{}", std::process::id())); let (a, b) = (d.join("a"), d.join("b")); for p in [&a, &b] { std::fs::create_dir_all(p.join("x")).unwrap(); std::fs::write(p.join("igual"), "1").unwrap() } std::fs::write(a.join("x/novo"), "n").unwrap(); std::fs::write(a.join("muda"), "2").unwrap(); std::fs::write(b.join("muda"), "1").unwrap();
+        use std::{io::Read, os::unix::fs::MetadataExt}; let ino = || std::fs::metadata(b.join("igual")).unwrap().ino(); let i = ino(); let mut aberto = std::fs::File::open(b.join("muda")).unwrap(); renovar(&a, &b).unwrap(); let le = |n: &str| std::fs::read_to_string(b.join(n)).unwrap(); assert_eq!((le("igual"), le("muda"), le("x/novo"), ino()), ("1".into(), "2".into(), "n".into(), i)); let mut t = String::new(); aberto.read_to_string(&mut t).unwrap(); assert_eq!(t, "1"); std::fs::remove_dir_all(d).unwrap(); }
+    #[test] fn quando_procurar() { let a = "2.750.1"; assert!(vencida(None, "", a) && vencida(Some(90000), "", a) && !vencida(Some(4000), "", a) && vencida(Some(4000), "falhou", a) && !vencida(Some(60), "falhou", a) && vencida(Some(4000), "", "2.749.1") && !vencida(Some(60), "", "2.749.1")); }
     #[test] fn api() { let d = b"lixo\x01https://download.pureapk.com/b/APK/Y29tLnJvYmxveC5jbGllbnRfMjQwODZfYmQ4ZmE2YjM?_fn=Um9ibG94X3YyLjc0OS4xNDI3X2Fwa3B1cmUuY29tLmFwaw&as=1\x02https://download.pureapk.com/b/APK/b3V0cm8?_fn=eA&k=1"; let o = ofertas(d); assert_eq!(o.len(), 1); assert_eq!(o[0].0, "2.749.1427"); assert!(o[0].1.ends_with("&as=1")); }
     /// Com um APK oficial em CAMADA_TESTE_APK: aceita o original e recusa qualquer byte trocado.
     #[test] fn assinatura_real() { let Some(a) = std::env::var_os("CAMADA_TESTE_APK") else { return }; let mut d = std::fs::read(a).unwrap(); conferir(&d).unwrap(); let e = fim_zip(&d).unwrap(); let cd = n(&d, e + 16, 4).unwrap();

@@ -91,6 +91,8 @@ unsafe extern "C" fn pegar2(d: usize, q: P, i: *mut U) -> c_int { let p = da_pla
 fn sem_aviso(r: c_int) -> c_int { if r == 1000001003 { 0 } else { r } }
 unsafe extern "C" fn fila1(d: usize, f: U, i: U, o: *mut usize) { if let Some(p) = do_dev(c"vkGetDeviceQueue", d) { std::mem::transmute::<usize, unsafe extern "C" fn(usize, U, U, *mut usize)>(p)(d, f, i, o); crate::quadro::fila(*o, f, d) } }
 unsafe extern "C" fn fila2(d: usize, i: *const [U; 8], o: *mut usize) { if let Some(p) = do_dev(c"vkGetDeviceQueue2", d) { std::mem::transmute::<usize, unsafe extern "C" fn(usize, *const [U; 8], *mut usize)>(p)(d, i, o); crate::quadro::fila(*o, (*i)[5], d) } }
+/// (fabricante, modelo) em números PCI da placa em que o jogo desenha. Nenhum no OpenGL.
+pub fn placa_atual() -> Option<(U, U)> { let d = GIPA_DEV.load(SeqCst); let g = if d == 0 { 0 } else { placa_de(d) }; if g == 0 { return None } let mut b = [0u8; 2048]; unsafe { f!(c"vkGetPhysicalDeviceProperties", (usize, *mut u8) -> ())(g, b.as_mut_ptr()) } let n = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap()); Some((n(8), n(12))) }
 unsafe fn ficha(g: usize) -> (String, u8) { let mut b = [0u8; 2048]; f!(c"vkGetPhysicalDeviceProperties", (usize, *mut u8) -> ())(g, b.as_mut_ptr()); (txt(b[20..].as_ptr() as S), b[16]) }
 /// CAMADA_GPU: "dedicada", "integrada" ou parte do nome. O motor só enxerga a placa escolhida; se ela não existir, vê todas.
 unsafe extern "C" fn placas(i: usize, n: *mut U, o: *mut usize) -> c_int { let r = f!(c"vkEnumeratePhysicalDevices", (usize, *mut U, *mut usize) -> c_int); let Some(q) = std::env::var("CAMADA_GPU").ok().filter(|q| !q.is_empty() && q != "auto").map(|q| q.to_lowercase()) else { return r(i, n, o) };

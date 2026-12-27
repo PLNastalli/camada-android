@@ -45,6 +45,8 @@ pub unsafe fn restaurar() { let d = std::fs::read(arq("cookies")).unwrap_or_defa
 pub unsafe fn salvar() { static U: Mutex<String> = Mutex::new(String::new()); let c = netscape(&crate::app::cookies_get(DOM)); let mut u = U.lock().unwrap(); if !c.is_empty() && *u != c { grava("cookies", &crate::chaveiro::fechar(&c)); *u = c; } }
 static USUARIO: Mutex<Option<J>> = Mutex::new(None);
 pub fn usuario() -> J { USUARIO.lock().unwrap().get_or_insert_with(|| std::fs::read_to_string(arq("usuario.json")).map(|t| json(&t)).unwrap_or(J::Nada)).clone() }
+/// Só o que o próprio login informou; sem o dado, o motor recebe "não", como antes.
+pub fn menor_de_13(j: &J) -> bool { ["isUnder13", "IsUnder13", "under13"].iter().any(|k| matches!(j.get(k), J::B(true)) || j.get(k).t() == "true") }
 pub fn entrou(t: &str) { let j = json(t); if j.get("userId").n().is_some() { eprintln!("[sessão] entrou"); grava("usuario.json", t.as_bytes()); *USUARIO.lock().unwrap() = Some(j); } else { eprintln!("[sessão] aviso de entrada sem userId") } }
 pub fn saiu() { eprintln!("[sessão] saiu"); for n in ["usuario.json", "cookies"] { let _ = std::fs::remove_file(arq(n)); } *USUARIO.lock().unwrap() = Some(J::Nada); }
 
@@ -139,8 +141,9 @@ unsafe extern "C" fn passo(d: P) -> c_int {
     1
 }
 pub unsafe fn processo() -> ! {
-    // o WebGL do captcha derruba o driver da NVIDIA (divisão por zero em libnvidia-eglcore): esta janela desenha pelo Mesa, por software. O jogo continua na placa
-    let mesa = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"; if std::path::Path::new(mesa).exists() { std::env::set_var("__EGL_VENDOR_LIBRARY_FILENAMES", mesa); std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1"); std::env::set_var("__GLX_VENDOR_LIBRARY_NAME", "mesa"); }
+    // o WebGL do captcha derruba o driver da NVIDIA (divisão por zero em libnvidia-eglcore): esta janela desenha pelo Mesa, por software. O jogo continua na placa.
+    // Sem o driver da NVIDIA, como na AMD e na Intel, ela usa a placa normalmente
+    let mesa = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"; if std::path::Path::new("/dev/nvidiactl").exists() && std::path::Path::new(mesa).exists() { std::env::set_var("__EGL_VENDOR_LIBRARY_FILENAMES", mesa); std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1"); std::env::set_var("__GLX_VENDOR_LIBRARY_NAME", "mesa"); }
     let ab = |n: &std::ffi::CStr| { let l = dlopen(n.as_ptr(), 0x102); if l.is_null() { eprintln!("[web] {} não está instalada", n.to_string_lossy()); _exit(1) } l };
     let (sp, wk, gl) = (ab(c"libsoup-3.0.so.0"), ab(c"libwebkit2gtk-4.1.so.0"), ab(c"libgobject-2.0.so.0")); let z = std::ptr::null_mut();
     // sem isto o GTK usa o nome do programa, que é a identidade do launcher na barra de tarefas
@@ -160,6 +163,7 @@ pub unsafe fn processo() -> ! {
     g!(gl, "g_timeout_add", (u32, P, P) -> u32)(30, passo as *const () as P, p); g!(wk, "gtk_main", () -> ())(); _exit(0)
 }
 #[cfg(test)] mod t { use super::*;
+    #[test] fn idade_do_login() { for (t, x) in [("{\"userId\":1,\"isUnder13\":true}", true), ("{\"userId\":1,\"under13\":\"true\"}", true), ("{\"isUnder13\":false}", false), ("{\"userId\":1}", false)] { assert_eq!(menor_de_13(&json(t)), x, "{t}") } }
     #[test] fn json_basico() { let j = json(r#"{"url":"https:\/\/a\u00e9\n","v":true,"o":{"userId":123},"l":[1,"x",null]}"#); assert_eq!((j.get("url").t(), j.get("v"), j.get("o").get("userId").n()), ("https://aé\n", &J::B(true), Some(123))); assert_eq!(json("{\"a\":"), J::Nada); assert_eq!(json(&"[".repeat(9999)), J::Nada); }
     #[test] fn permissoes() { let p = |m, v: &[&str]| json(&permissao(m, &v.iter().map(|x| x.to_string()).collect::<Vec<_>>())); let j = p("PermissionsRequest", &["MICROPHONE_ACCESS"]); assert_eq!((j.get("status").t(), j.get("missingPermissions")), ("AUTHORIZED", &J::L(vec![])));
         let j = p("HasPermissions", &["CAMERA_ACCESS", "MICROPHONE_ACCESS"]); assert_eq!((j.get("status").t(), j.get("missingPermissions")), ("DENIED", &J::L(vec![J::T("CAMERA_ACCESS".into())]))); assert_eq!(p("ShouldShowPermissionUpsell", &[]).get("upsellStatus").t(), "HIDE"); }

@@ -38,7 +38,7 @@ impl Launcher {
         let ajustes = Ajustes::ler(); let contas = dados::contas(); let ult = ajustes.valor("conta", "principal"); let atual = contas.iter().position(|c| c.perfil == ult).unwrap_or(0);
         let mut s = Launcher { tela: Tela::Inicio, aba: Aba::Geral, sobre: Sobre::Nada, ajustes, contas, atual, avatar: None, roblox: dados::roblox(), jogos: vec![], tem_recentes: false, carregando: false, achados: vec![], buscando: false, busca, nova, jogando: vec![], aviso: None, serie: 0, gpus: vec![], monitores: vec![], plugins: vec![], atualizacao: None, sair: false, ocupado: false, fonte };
         match std::env::var("CAMADA_LAUNCHER_TELA").as_deref() { Ok("graficos") => { s.tela = Tela::Ajustes; s.aba = Aba::Graficos } Ok("geral") => s.tela = Tela::Ajustes, Ok("contas") => { s.tela = Tela::Ajustes; s.aba = Aba::Contas } Ok("ferramentas") => { s.tela = Tela::Ajustes; s.aba = Aba::Ferramentas } Ok("plugins") => { s.tela = Tela::Ajustes; s.aba = Aba::Plugins } _ => {} }
-        s.carregar(cx); s.sondar(cx); s.novidades(cx);
+        s.carregar(cx); s.sondar(cx); s.fundo(cx, dados::limpar, |_, _, _| {}); s.novidades(cx);
         cx.observe_window_activation(window, |s, w, cx| if w.is_window_active() { s.reler(cx) }).detach(); s
     }
     /// Roda `f` fora da interface e entrega o resultado a `g`.
@@ -63,7 +63,7 @@ impl Launcher {
     }
     fn ler_plugins(&mut self, cx: &mut Context<Self>) { self.fundo(cx, || dados::pedir(&["--plugins"]).unwrap_or_default(), |s, t, _| s.plugins = t.lines().filter_map(|l| { let (n, r) = l.split_once(": ")?; let (e, p) = r.split_once("; ")?; Some((n.into(), p.into(), e == "ativo")) }).collect()); }
     /// Ao voltar para a janela ou fechar o jogo: a conta pode ter entrado, a lista de jogos mudado, e a versão baixada já pode entrar.
-    fn reler(&mut self, cx: &mut Context<Self>) { let v = dados::contas(); self.roblox = dados::roblox(); if matches!(self.atualizacao, Some(Novidade::Espera(_))) { self.novidades(cx) } if v != self.contas { let p = self.conta().perfil.clone(); self.contas = v; self.atual = self.contas.iter().position(|c| c.perfil == p).unwrap_or(0); self.carregar(cx) } cx.notify() }
+    fn reler(&mut self, cx: &mut Context<Self>) { let v = dados::contas(); self.roblox = dados::roblox(); if matches!(self.atualizacao, Some(Novidade::Espera(_))) { self.novidades(cx) } if let Some(t) = dados::voltou() { self.avisar(t, cx) } if v != self.contas { let p = self.conta().perfil.clone(); self.contas = v; self.atual = self.contas.iter().position(|c| c.perfil == p).unwrap_or(0); self.carregar(cx) } cx.notify() }
     fn escolher(&mut self, i: usize, cx: &mut Context<Self>) { self.atual = i; self.sair = false; self.sobre = Sobre::Nada; let p = self.conta().perfil.clone(); self.mudar("conta", &p, cx); self.jogos.clear(); self.carregar(cx) }
     fn mudar(&mut self, k: &str, v: &str, cx: &mut Context<Self>) {
         // outra janela pode ter mudado o arquivo (importação): parte do que está gravado
