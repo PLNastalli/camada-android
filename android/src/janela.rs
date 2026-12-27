@@ -79,6 +79,8 @@ pub unsafe fn prender(on: bool) { if wl::ativo() { return wl::prender(on) } let 
 pub unsafe fn centro() { if let Some(x) = LX.get() { let (w, h) = crate::android::size(); (x.XWarpPointer)(dpy(), 0, wid(), 0, 0, 0, 0, w / 2, h / 2); } }
 /// Caixa de texto em edição. O motor deixa de desenhar o texto enquanto ela tem foco (no Android quem desenha é um campo nativo por cima).
 #[derive(Debug, Clone, Default, PartialEq)] pub struct Caixa { pub x: i32, pub y: i32, pub w: i32, pub h: i32, pub fonte: f64, pub cor: u32, pub senha: bool }
+impl Caixa { /// Tem tamanho e aparece ao menos em parte na janela.
+    pub fn cabe(&self, jw: i32, jh: i32) -> bool { (2..=jw).contains(&self.w) && (2..=jh).contains(&self.h) && self.x < jw && self.y < jh && self.x + self.w > 0 && self.y + self.h > 0 } }
 static SOBRE: std::sync::Mutex<Option<(W, usize)>> = std::sync::Mutex::new(None);
 /// Taxa atual do monitor e as disponíveis na resolução atual, em Hz.
 pub unsafe fn taxas() -> Option<(f32, Vec<f32>)> {
@@ -106,12 +108,12 @@ unsafe fn desenha(s: P, c: &Caixa, t: &std::ffi::CStr, fundo: Option<usize>) -> 
 /// Imagem ARGB de c.w x c.h já zerada (transparente).
 pub unsafe fn desenhar_memoria(m: P, c: &Caixa, t: &std::ffi::CStr) { if let Some(f) = cairo::<unsafe extern "C" fn(P, c_int, c_int, c_int, c_int) -> P>(c"cairo_image_surface_create_for_data") { desenha(f(m, 0, c.w, c.h, c.w * 4), c, t, None); } }
 pub unsafe fn editar(c: Option<&Caixa>, texto: &str) {
-    if wl::ativo() { let (jw, jh) = crate::android::size(); let c = c.filter(|c| c.w > 1 && c.h > 1 && c.x >= 0 && c.y >= 0 && c.x + c.w <= jw && c.y + c.h <= jh); return wl::editar(c, &mostra(c, texto)) }
+    if wl::ativo() { let (jw, jh) = crate::android::size(); let c = c.filter(|c| c.cabe(jw, jh)); return wl::editar(c, &mostra(c, texto)) }
     let Some(x) = LX.get() else { return }; let mut g = SOBRE.lock().unwrap(); let d = dpy();
     let Some(c) = c else { if let Some((w, _)) = g.take() { (x.XDestroyWindow)(d, w); (x.XFlush)(d); } return };
-    let (jw, jh) = crate::android::size(); if c.w < 2 || c.h < 2 || c.x < 0 || c.y < 0 || c.x + c.w > jw || c.y + c.h > jh { return }
+    let (jw, jh) = crate::android::size(); if !c.cabe(jw, jh) { return }
     if g.is_none() { // o fundo copia a cor do campo desenhado pelo motor
-        let i = (x.XGetImage)(d, wid(), c.x, c.y, 1, 1, !0, 2); let f = if i.is_null() { 0x111214 } else { let p = (x.XGetPixel)(i, 0, 0); (x.XDestroyImage)(i); p } as usize & 0xff_ffff;
+        let i = (x.XGetImage)(d, wid(), c.x.clamp(0, jw - 1), c.y.clamp(0, jh - 1), 1, 1, !0, 2); let f = if i.is_null() { 0x111214 } else { let p = (x.XGetPixel)(i, 0, 0); (x.XDestroyImage)(i); p } as usize & 0xff_ffff;
         let w = (x.XCreateSimpleWindow)(d, wid(), c.x, c.y, c.w as u32, c.h as u32, 0, 0, f as c_long); (x.XMapWindow)(d, w); *g = Some((w, f)); }
     let (w, f) = g.unwrap(); let t = mostra(Some(c), texto);
     if let Some(n) = cairo::<unsafe extern "C" fn(D, W, P, c_int, c_int) -> P>(c"cairo_xlib_surface_create") { desenha(n(d, w, (x.XDefaultVisual)(d, (x.XDefaultScreen)(d)), c.w, c.h), c, &t, Some(f)); } (x.XFlush)(d);

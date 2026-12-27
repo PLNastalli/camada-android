@@ -7,7 +7,7 @@ pub fn versao() -> &'static str { VERSAO.get().map_or("2.750.2046", |v| v) }
 pub struct Dirs { pub data: String, pub files: String, pub cache: String, pub ext: String, pub assets: String }
 pub static DIRS: OnceLock<Dirs> = OnceLock::new();
 /// Pedidos do motor para a thread principal.
-#[derive(Debug)] pub enum Pedido { Iniciar, Teclado(i64, String, bool, crate::janela::Caixa), SemTeclado, Web(String, String), WebMuda(Option<String>, Option<String>, Option<bool>), WebJs(String), WebFim, WebSaiu(u32), Sessao, Reiniciar, Fechar, Link(String), Chamar, Permissao(&'static str, Vec<String>) }
+#[derive(Debug)] pub enum Pedido { Iniciar, Teclado(i64, String, bool, crate::janela::Caixa), SemTeclado, CaixaMudou, Web(String, String), WebMuda(Option<String>, Option<String>, Option<bool>), WebJs(String), WebFim, WebSaiu(u32), Sessao, Reiniciar, Fechar, Link(String), Chamar, Permissao(&'static str, Vec<String>) }
 pub static FILA: Mutex<Option<mpsc::Sender<Pedido>>> = Mutex::new(None);
 pub fn pede(p: Pedido) { if let Some(f) = &*FILA.lock().unwrap() { let _ = f.send(p); } }
 static UNK: Mutex<Option<std::collections::BTreeSet<String>>> = Mutex::new(None);
@@ -113,7 +113,9 @@ fn call2(o: usize, m: &M, a: &[V]) -> Option<V> {
         ("org/fmod/AudioDevice", "write") => { crate::sles::trilha_tocar(o, arg(0).l(), arg(1).i()); return ok }
         ("org/fmod/AudioDevice", "close") => { crate::sles::trilha_fechar(o); return ok }
         ("org/fmod/FMOD", n) => match n { "checkInit" => return Some(V::I(1)), "getAssetManager" => return Some(V::L(assets())), "getOutputSampleRate" => return Some(V::I(48000)), "getOutputBlockSize" => return Some(V::I(1024)),
-            "supportsAAudio" | "supportsLowLatency" | "lowLatencyFlag" | "proAudioFlag" | "isBluetoothOn" => return ok, _ => {} },
+            // baixa latência = saída OpenSL ES, a única das que oferecemos em que o FMOD também grava: sem ela o chat de voz não acha microfone. CAMADA_AUDIO=audiotrack volta à saída antiga, só de reprodução
+            "supportsLowLatency" | "lowLatencyFlag" => return Some(V::I(!std::env::var("CAMADA_AUDIO").is_ok_and(|v| v.eq_ignore_ascii_case("audiotrack")) as i64)),
+            "supportsAAudio" | "proAudioFlag" | "isBluetoothOn" => return ok, _ => {} },
         ("com/roblox/platform/util/DeviceUtils", "getScreenPhysicalSizeInMillimeters") => { let (w, h) = android::size(); return Some(V::L(with("android/graphics/Point", &[("x", V::I((w as f32 * 25.4 / 96.0) as i64)), ("y", V::I((h as f32 * 25.4 / 96.0) as i64))]))) }
         ("com/roblox/client/LocalStorageManager", "getAllocatableBytes") => return Some(V::I(8 << 30)),
         ("java/util/Locale", "getScript" | "getVariant") => return Some(st("")),
@@ -157,30 +159,34 @@ fn gl_java(n: &str, a: &[V], t: &dyn Fn(usize) -> String) -> Option<V> {
     match n {
         "getDeviceStaticParams" => Some(V::L(device())),
         "getImplementation" => Some(V::L(*STATICS.get_or_init(|| fixo(new("com/roblox/engine/jni/EngineJavaCallback2", K::Obj))))),
-        "showKeyboard" => { pede(teclado(a)); ok } "hideKeyboard" => { pede(Pedido::SemTeclado); ok }
+        "showKeyboard" => { pede(teclado(a)); ok } "hideKeyboard" => { pede(Pedido::SemTeclado); ok } "onLuaTextBoxPropertyChangedCallback" => { pede(Pedido::CaixaMudou); ok }
         "openNativeOverlay" => { pede(Pedido::Web(t(1), t(0))); ok }
         "exitGameWithError" => { eprintln!("[motor] saiu do jogo com erro {}", a.first()?.i()); ok }
         "onAppBridgeNotification" | "onDataModelNotificationCallback" => { eprintln!("[motor] {n}: {} {}", t(0), t(1).chars().take(200).collect::<String>()); ok }
-        "getWebViewUserAgent" | "getMobileAdvertisingId" | "gameDidLeave" | "gameLoadedCallback" | "listenToMotionEvents" | "onLuaTextBoxChangedCallback" | "onLuaTextBoxPropertyChangedCallback" | "screenOrientationChanged" | "onExtendedAnalyticsRecvCallback" | "onAppShellReloadNeeded" => ok,
+        "getWebViewUserAgent" | "getMobileAdvertisingId" | "gameDidLeave" | "gameLoadedCallback" | "listenToMotionEvents" | "onLuaTextBoxChangedCallback" | "screenOrientationChanged" | "onExtendedAnalyticsRecvCallback" | "onAppShellReloadNeeded" => ok,
         n if n.starts_with("promptNativePurchase") => { eprintln!("[motor] compra pedida e recusada: não há loja nesta camada"); ok }
         _ => None,
     }
+}
+/// Lugar e aparência de um NativeTextBoxInfo. O construtor mais longo traz as margens internas do campo nos quatro últimos argumentos.
+pub fn caixa(o: usize) -> Option<crate::janela::Caixa> {
+    let f = obj(o)?.f.lock().unwrap(); let n = |i: usize| match f.get(&format!("arg{i}")) { Some(V::F(x)) => *x as f64, Some(v) => v.i() as f64, None => 0.0 };
+    let z = crate::janela::escala() as f64; let (esq, cima, dir, baixo) = (n(15).max(0.0), n(16).max(0.0), n(17).max(0.0), n(18).max(0.0));
+    // tipos 5 e 9: senha e senha nova; o olho muda para 6 e 10
+    Some(crate::janela::Caixa { x: ((n(0) + esq) * z) as i32, y: ((n(1) + cima) * z) as i32, w: ((n(2) - esq - dir) * z) as i32, h: ((n(3) - cima - baixo) * z) as i32, fonte: n(4) * z, cor: n(8) as i64 as u32, senha: matches!(n(10) as i32, 5 | 9) })
 }
 /// (id, mostrar, texto atual em bytes, NativeTextBoxInfo)
 fn teclado(a: &[V]) -> Pedido {
     let t = a.iter().find_map(|v| obj(v.l()).and_then(|o| if let K::Prim(b, 1) = &*o.k.lock().unwrap() { Some(String::from_utf8_lossy(b).trim_end_matches('\0').to_string()) } else { None })).unwrap_or_default();
     let manual = a.last().and_then(|v| obj(v.l())).and_then(|o| o.f.lock().unwrap().get("arg12").map(|v| v.i() != 0)).unwrap_or(false);
-    let c = a.last().and_then(|v| obj(v.l())).map(|o| { let f = o.f.lock().unwrap(); let n = |i: usize| match f.get(&format!("arg{i}")) { Some(V::F(x)) => *x as f64, Some(v) => v.i() as f64, None => 0.0 };
-        let z = crate::janela::escala() as f64;
-        // tipos 5 e 9: senha e senha nova; o olho muda para 6 e 10
-        crate::janela::Caixa { x: (n(0) * z) as i32, y: (n(1) * z) as i32, w: (n(2) * z) as i32, h: (n(3) * z) as i32, fonte: n(4) * z, cor: n(8) as i64 as u32, senha: matches!(n(10) as i32, 5 | 9) } }).unwrap_or_default();
+    let c = a.last().and_then(|v| caixa(v.l())).unwrap_or_default();
     Pedido::Teclado(a.first().map_or(0, |v| v.i()), t, manual, c)
 }
 fn helper_call(n: &str, a: &[V], t: &dyn Fn(usize) -> String) -> Option<V> {
     let ok = Some(V::I(0));
     match n {
         "gameActivity_getShellFlagKeys" => return Some(V::L(new("[Ljava/lang/String;", K::Arr(vec![])))),
-        "gameActivity_showKeyboard" => pede(teclado(a)), "gameActivity_onLuaTextBoxChanged" => return ok, "gameActivity_onDidLogInReceived" | "gameActivity_onDidSignUp" => { crate::web::entrou(&t(0)); pede(Pedido::Sessao); return ok } "gameActivity_onDidLogOutReceived" => { crate::web::saiu(); return ok } "gameActivity_hideKeyboard" => pede(Pedido::SemTeclado),
+        "gameActivity_showKeyboard" => pede(teclado(a)), "gameActivity_onLuaTextBoxChanged" => return ok, "gameActivity_onLuaTextBoxPropertyChanged" => pede(Pedido::CaixaMudou), "gameActivity_onDidLogInReceived" | "gameActivity_onDidSignUp" => { crate::web::entrou(&t(0)); pede(Pedido::Sessao); return ok } "gameActivity_onDidLogOutReceived" => { crate::web::saiu(); return ok } "gameActivity_hideKeyboard" => pede(Pedido::SemTeclado),
         "gameActivity_onRestartLuaApp" => pede(Pedido::Reiniciar),
         // telas de verdade; antes delas (roteador de conta, abertura) um link se perderia
         "gameActivity_onAppReady" => if !matches!(crate::jni::text(a.first().map_or(0, |v| v.l())).as_deref(), None | Some("PlatformAccountRouter" | "Startup")) { crate::app::PRONTO.store(true, std::sync::atomic::Ordering::SeqCst) },
