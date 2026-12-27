@@ -1,0 +1,49 @@
+//! Plugins: programas separados que recebem avisos (uma linha JSON por aviso) na entrada padrão. Cada um roda no próprio isolamento, só com as
+//! permissões que o usuário aprovou. Nenhum plugin entra no processo do Roblox, lê a sessão ou manda comandos ao jogo.
+use crate::c::*;
+use std::{io::Write, os::fd::{AsRawFd, FromRawFd, IntoRawFd}, path::{Path, PathBuf}, process::{Command, Stdio}, sync::Mutex};
+extern "C" { fn fcntl(fd: c_int, c: c_int, ...) -> c_int; }
+const PERM: [(&str, &str); 4] = [("fps", "receber os quadros por segundo"), ("sessao", "saber quando o Roblox abre e fecha"), ("rede", "acessar a internet"), ("gravar", "guardar arquivos numa pasta só dele")];
+#[derive(Debug, PartialEq, Clone)] pub struct Plugin { nome: String, exec: String, pede: Vec<String> }
+pub fn nome_ok(n: &str) -> bool { !n.is_empty() && n.len() <= 32 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
+fn lista(t: &str) -> Vec<String> { t.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect() }
+/// plugin.conf: linhas chave=valor (executar, permissoes).
+fn ler(d: &Path, n: &str) -> Result<Plugin, String> {
+    if !nome_ok(n) { return Err("nome de plugin inválido".into()) } let t = std::fs::read_to_string(d.join(n).join("plugin.conf")).map_err(|_| format!("{n}: falta o plugin.conf"))?;
+    let v = |k: &str| t.lines().find_map(|l| l.split_once('=').filter(|x| x.0.trim() == k).map(|x| x.1.trim().to_string())).unwrap_or_default(); let (exec, pede) = (v("executar"), lista(&v("permissoes")));
+    if exec.is_empty() || exec.contains('/') || !d.join(n).join(&exec).is_file() { return Err(format!("{n}: \"executar\" precisa ser um arquivo da pasta do plugin")) }
+    if let Some(p) = pede.iter().find(|p| !PERM.iter().any(|x| x.0 == *p)) { return Err(format!("{n}: permissão desconhecida: {p}")) } Ok(Plugin { nome: n.into(), exec, pede })
+}
+/// A aprovação fica fora da pasta do plugin. Se ele passar a pedir mais, deixa de rodar até ser aprovado de novo.
+fn aprovado(d: &Path, p: &Plugin) -> bool { std::fs::read_to_string(d.join(format!("{}.aprovado", p.nome))).is_ok_and(|t| { let a = lista(t.trim()); p.pede.iter().all(|x| a.contains(x)) }) }
+fn nomes(d: &Path) -> Vec<String> { let mut v: Vec<String> = std::fs::read_dir(d).map(|r| r.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| nome_ok(n) && n != "dados").collect()).unwrap_or_default(); v.sort(); v }
+pub fn pasta(base: &Path) -> PathBuf { base.join("plugins") }
+/// --plugins, --plugin-ativar=NOME, --plugin-desativar=NOME
+pub fn comando(base: &Path, ativar: Option<&str>, desativar: Option<&str>) -> Result<(), String> {
+    let d = pasta(base); if let Some(n) = desativar { if !nome_ok(n) { return Err("nome de plugin inválido".into()) } let _ = std::fs::remove_file(d.join(format!("{n}.aprovado"))); println!("{n}: desativado"); return Ok(()) }
+    if let Some(n) = ativar { let p = ler(&d, n)?; println!("{n} poderá:"); for x in &p.pede { println!("  - {}", PERM.iter().find(|y| y.0 == x).unwrap().1) } if p.pede.is_empty() { println!("  - nada além de rodar isolado") }
+        std::fs::write(d.join(format!("{n}.aprovado")), p.pede.join(",")).map_err(|e| e.to_string())?; println!("Ativado. Para voltar atrás: camada-android --plugin-desativar={n}"); return Ok(()) }
+    let v = nomes(&d); if v.is_empty() { println!("Nenhum plugin em {}", d.display()) } for n in v { match ler(&d, &n) { Ok(p) => println!("{n}: {}; pede: {}", if aprovado(&d, &p) { "ativo" } else { "desativado" }, if p.pede.is_empty() { "nada".into() } else { p.pede.join(", ") }), Err(e) => println!("{e}") } } Ok(())
+}
+fn argumentos(d: &Path, p: &Plugin) -> Vec<String> {
+    let mut a: Vec<String> = ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--ro-bind", "/usr", "/usr"].map(String::from).to_vec();
+    for x in ["/bin", "/lib", "/lib64", "/etc/alternatives", "/etc/ld.so.cache", "/nix/store"] { a.extend(["--ro-bind-try".into(), x.into(), x.into()]) }
+    let tem = |x: &str| p.pede.iter().any(|y| y == x); if tem("rede") { a.push("--share-net".into()); for x in ["/etc/resolv.conf", "/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/nsswitch.conf", "/etc/hosts"] { a.extend(["--ro-bind-try".into(), x.into(), x.into()]) } }
+    a.extend(["--ro-bind".into(), d.join(&p.nome).to_string_lossy().into_owned(), "/plugin".into()]);
+    if tem("gravar") { let g = d.join("dados").join(&p.nome); let _ = std::fs::create_dir_all(&g); a.extend(["--bind".into(), g.to_string_lossy().into_owned(), "/dados".into()]) } a.extend(["--chdir".into(), "/plugin".into(), format!("/plugin/{}", p.exec)]); a
+}
+/// Abre os plugins aprovados antes do isolamento do jogo, que só herda a ponta de escrita de cada um.
+pub fn iniciar(base: &Path) { let d = pasta(base); let mut env = vec![]; for n in nomes(&d) { let p = match ler(&d, &n) { Ok(p) if aprovado(&d, &p) => p, Ok(_) => continue, Err(e) => { eprintln!("[plugins] {e}"); continue } };
+        let saida = || std::fs::OpenOptions::new().create(true).append(true).open(d.join(format!("{n}.log"))).map_or(Stdio::null(), Stdio::from); let _ = std::fs::remove_file(d.join(format!("{n}.log")));
+        match Command::new("bwrap").args(argumentos(&d, &p)).stdin(Stdio::piped()).stdout(saida()).stderr(saida()).spawn() { Ok(mut f) => { let e = f.stdin.take().unwrap(); let fd = e.as_raw_fd(); unsafe { fcntl(fd, 2, 0 as c_int); fcntl(fd, 4, 0o4001 as c_int); } let _ = e.into_raw_fd(); println!("[plugins] {n} aberto"); env.push(format!("{fd}:{}", p.pede.join(","))) } Err(e) => eprintln!("[plugins] {n}: {e}") } }
+    std::env::set_var("CAMADA_PLUGINS", env.join(";")); }
+static ABERTOS: Mutex<Vec<(std::fs::File, Vec<String>)>> = Mutex::new(vec![]);
+/// Dentro do jogo: assume as pontas de escrita e não as passa adiante para a janela web.
+pub fn ligar() { let t = std::env::var("CAMADA_PLUGINS").unwrap_or_default(); std::env::remove_var("CAMADA_PLUGINS"); for x in t.split(';') { let Some((f, p)) = x.split_once(':') else { continue }; let Ok(fd) = f.parse::<c_int>() else { continue }; unsafe { if fd < 3 || fcntl(fd, 2, 1 as c_int) < 0 { continue } ABERTOS.lock().unwrap().push((std::fs::File::from_raw_fd(fd), lista(p))) } } }
+/// A escrita não bloqueia: um plugin parado perde avisos, e o jogo segue.
+pub fn avisar(perm: &str, json: &str) { for (f, p) in ABERTOS.lock().unwrap().iter_mut() { if p.iter().any(|x| x == perm) { let _ = f.write_all(format!("{json}\n").as_bytes()); } } }
+#[cfg(test)] mod t { use super::*;
+    #[test] fn permissoes() { let b = std::env::temp_dir().join(format!("camada-plug-{}", std::process::id())); let d = pasta(&b); std::fs::create_dir_all(d.join("a")).unwrap(); let conf = |t: &str| std::fs::write(d.join("a/plugin.conf"), t).unwrap(); std::fs::write(d.join("a/x.sh"), "").unwrap();
+        conf("executar=x.sh\npermissoes=fps"); let p = ler(&d, "a").unwrap(); assert!(!aprovado(&d, &p)); comando(&b, Some("a"), None).unwrap(); assert!(aprovado(&d, &p)); assert!(!argumentos(&d, &p).iter().any(|x| x == "--share-net" || x == "/dados"));
+        conf("executar=x.sh\npermissoes=fps, rede"); let q = ler(&d, "a").unwrap(); assert!(!aprovado(&d, &q)); assert!(argumentos(&d, &q).iter().any(|x| x == "--share-net")); // passou a pedir mais
+        for c in ["executar=../x.sh", "executar=/bin/sh", "executar=nada", "executar=x.sh\npermissoes=tudo", ""] { conf(c); assert!(ler(&d, "a").is_err(), "{c}") } assert!(ler(&d, "../a").is_err()); comando(&b, None, Some("a")).unwrap(); assert!(!aprovado(&d, &p)); std::fs::remove_dir_all(&b).unwrap(); } }

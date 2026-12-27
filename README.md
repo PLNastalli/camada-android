@@ -53,6 +53,10 @@ You also need your graphics driver's Vulkan package. `camada-android --conferir`
 | Gamepads | Recognised, and events reach the engine (virtual Xbox pad); no physical pad tried |
 | Raw mouse input | Tested on X11 in a virtual display; not yet tried in a game |
 | `roblox://` links | Accepted by the engine; joining a game from a link not yet tried |
+| Interface scaling (HiDPI), full screen, present modes | Scaling and full screen tested on the login screens |
+| Several accounts at once, plugins, GameMode | Tested with two instances side by side |
+| Touchscreen (native Wayland only) | Implemented, never tried on a real screen |
+| G-Sync/FreeSync | Left to the desktop: full screen and "game" hint are there, but no VRR monitor was tested |
 | Microphone | Implemented, never tried in a voice chat |
 | Discord Rich Presence | Tested only against a simulated Discord |
 | Hardware | One PC: Ubuntu-based, KDE, NVIDIA RTX 5070 Ti. AMD and Intel are untested |
@@ -61,8 +65,9 @@ CI also checks that the program finds its libraries on Ubuntu, Debian, Fedora an
 
 **Known limits**
 
-- The frame rate stays at 60 FPS. The remaining cap seems to come from the engine on Android.
-- No ARM64, HDR, camera, video or purchases. The refresh rate is read once, at startup, from one monitor.
+- The frame rate stays at 60 FPS. With 240 Hz reported and 240 FPS requested, the engine still stops at 60 in both Vulkan and OpenGL. Going further would mean changing the engine's memory or internal flags, which this project doesn't do.
+- No ARM64: the loader is x86-64 only, and there is no ARM hardware to test on. No HDR: the Android engine draws in SDR.
+- No camera, video or purchases. The refresh rate is read once, at startup, from one monitor.
 - The text cursor always stays at the end of the field.
 - A new Roblox version can break things until camada-android is updated.
 
@@ -76,7 +81,7 @@ This repository contains no Roblox files. Roblox doesn't offer the APK as a dire
 camada-android --apk=base.apk --apk=split_config.x86_64.apk
 ```
 
-New versions are checked once a day. The previous one is kept: if a new version fails to run for 30 seconds in two launches, the old one comes back. You can also go back with `--voltar-versao`.
+New versions are checked once a day. The previous one is kept: if a new version fails to run for 10 seconds in two launches, the old one comes back. You can also go back with `--voltar-versao`.
 
 ## Your data and the sandbox
 
@@ -86,15 +91,30 @@ Roblox runs under [bubblewrap](https://github.com/containers/bubblewrap): it can
 
 Crash reports stay on your computer, in `dados/falhas`, and nothing is sent. `--relatorio` prints the latest one, to paste into an issue.
 
+## Several accounts
+
+```sh
+camada-android --perfil=second
+```
+
+Each profile has its own login and data, and different profiles can be open at the same time. `--perfis` lists them.
+
+## Plugins
+
+A plugin is a separate program that receives notices, one JSON line at a time. It can't touch the game, read your session or send commands. Each one runs in its own sandbox with only the permissions you approve. See [docs/PLUGINS.md](docs/PLUGINS.md).
+
 ## Options
 
-`camada-android --ajuda` lists every option (in Portuguese). Environment variables:
+`camada-android --ajuda` lists every option (in Portuguese). F11 toggles full screen. Environment variables:
 
 | Variable | Effect |
 |---|---|
 | `CAMADA_GRAFICOS=opengl` | use OpenGL ES instead of Vulkan |
 | `CAMADA_JANELA=x11` | use X11/XWayland instead of native Wayland |
-| `CAMADA_VSYNC=1` | turn vsync on |
+| `CAMADA_APRESENTACAO=…` | Vulkan present mode: `mailbox`, `immediate`, `fifo` or `fifo-relaxed` |
+| `CAMADA_VSYNC=1` | turn vsync on (`fifo`) |
+| `CAMADA_ESCALA=1.5` | interface scale, instead of the desktop's |
+| `CAMADA_GAMEMODE=0` | don't ask for Feral GameMode |
 | `CAMADA_HZ=144` | report another refresh rate |
 | `CAMADA_MOUSE_BRUTO=0` | keep the system's mouse acceleration in the camera |
 | `CAMADA_MICROFONE=0` | the game only gets silence |

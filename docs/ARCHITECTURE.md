@@ -26,12 +26,13 @@
 | `egl.rs`, `vulkan.rs` | connect the engine's graphics to the real window |
 | `sles.rs` | sound output and microphone on PulseAudio/PipeWire |
 | `web.rs` | session, permissions, and web windows (WebKitGTK in a separate process) |
+| `plugins.rs` | plugin permissions, sandbox and notices |
 | `links.rs` | `roblox://` links, handing them to an open window, Discord presence |
 
 ## Design notes
 
 - **No crates, no headers.** System libraries are opened with `dlopen`, so a missing optional one only disables a feature.
-- **Java objects** use reference counting. A freed object waits two seconds in quarantine, because the engine sometimes reads one just after releasing it.
+- **Java objects** use reference counting. A freed object waits two seconds in quarantine, because the engine sometimes reads one just after releasing it. `CAMADA_OBJETOS=1` prints the live objects by class on exit.
 - **Vulkan** calls go straight to the system driver. Only what involves the Android window is translated. If the graphics card can't present to the window, OpenGL ES is used.
 - **Shader cache:** the driver's cache is kept in `dados/cache-gpu`, so it survives the sandbox and updates.
 - **Input:** the main loop wakes up as soon as the display server sends something.

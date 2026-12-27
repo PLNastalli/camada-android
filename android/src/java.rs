@@ -7,7 +7,7 @@ pub fn versao() -> &'static str { VERSAO.get().map_or("2.750.2046", |v| v) }
 pub struct Dirs { pub data: String, pub files: String, pub cache: String, pub ext: String, pub assets: String }
 pub static DIRS: OnceLock<Dirs> = OnceLock::new();
 /// Pedidos do motor para a thread principal.
-#[derive(Debug)] pub enum Pedido { Iniciar, Teclado(i64, String, bool, crate::janela::Caixa), SemTeclado, Web(String, String), WebMuda(Option<String>, Option<String>, Option<bool>), WebJs(String), WebFim, WebSaiu(u32), Sessao, Reiniciar, Fechar, Link(String), Permissao(&'static str, Vec<String>) }
+#[derive(Debug)] pub enum Pedido { Iniciar, Teclado(i64, String, bool, crate::janela::Caixa), SemTeclado, Web(String, String), WebMuda(Option<String>, Option<String>, Option<bool>), WebJs(String), WebFim, WebSaiu(u32), Sessao, Reiniciar, Fechar, Link(String), Chamar, Permissao(&'static str, Vec<String>) }
 pub static FILA: Mutex<Option<mpsc::Sender<Pedido>>> = Mutex::new(None);
 pub fn pede(p: Pedido) { if let Some(f) = &*FILA.lock().unwrap() { let _ = f.send(p); } }
 static UNK: Mutex<Option<std::collections::BTreeSet<String>>> = Mutex::new(None);
@@ -31,14 +31,14 @@ pub fn device() -> usize {
 pub fn agent() -> String { let ((w, h), v) = (android::size(), versao()); format!("Mozilla/5.0 ({}MB; {w}x{h}; {w}x{h}; {w}x{h}; camada-android Linux PC; 14) AppleWebKit/537.36 (KHTML, like Gecko)  ROBLOX Android App {v} Tablet Hybrid()  GooglePlayStore RobloxApp/{v} (GlobalDist; GooglePlayStore)", mem_mb()) }
 pub fn init_params() -> usize {
     let (w, h) = android::size(); let mm = |p: i32| V::I((p as f32 * 25.4 / 96.0) as i64);
-    let pp = with("com/roblox/engine/jni/model/PlatformParams", &[("assetFolderPath", st(&DIRS.get().unwrap().assets)), ("isTouchDevice", V::I(0)), ("isMouseDevice", V::I(1)), ("isKeyboardDevice", V::I(1)), ("dpiScale", V::F(1.0)), ("viewportWidthMm", mm(w)), ("viewportHeightMm", mm(h))]);
+    let pp = with("com/roblox/engine/jni/model/PlatformParams", &[("assetFolderPath", st(&DIRS.get().unwrap().assets)), ("isTouchDevice", V::I(crate::janela::tem_toque() as i64)), ("isMouseDevice", V::I(1)), ("isKeyboardDevice", V::I(1)), ("dpiScale", V::F(crate::janela::escala())), ("viewportWidthMm", mm(w)), ("viewportHeightMm", mm(h))]);
     with("com/roblox/engine/jni/autovalue/InitParams", &[("platformParams", V::L(pp)), ("deviceParams", V::L(device())), ("baseURL", st("https://www.roblox.com")), ("userAgent", st(&agent())), ("isTablet", V::I(1)), ("isPotato", V::I(0)), ("isVrDevice", V::I(0)), ("vrContext", V::L(0)), ("pioneerPlaceId", V::I(0)), ("buildVariant", st("googleProdRelease"))])
 }
 pub fn config() -> usize {
     let (w, h) = android::size(); let (l, c) = android::locale();
     let loc = with("java/util/Locale", &[("language", st(&l)), ("country", st(&c))]);
-    with("android/content/res/Configuration", &[("colorMode", V::I(5)), ("densityDpi", V::I(160)), ("fontScale", V::F(1.0)), ("fontWeightAdjustment", V::I(0)), ("hardKeyboardHidden", V::I(1)), ("keyboard", V::I(2)), ("keyboardHidden", V::I(1)), ("mcc", V::I(0)), ("mnc", V::I(0)),
-        ("navigation", V::I(1)), ("navigationHidden", V::I(2)), ("orientation", V::I(2)), ("screenHeightDp", V::I(h as i64)), ("screenLayout", V::I(0x264)), ("screenWidthDp", V::I(w as i64)), ("smallestScreenWidthDp", V::I(w.min(h) as i64)), ("touchscreen", V::I(1)), ("uiMode", V::I(0x21)), ("locale", V::L(loc))])
+    with("android/content/res/Configuration", &[("colorMode", V::I(5)), ("densityDpi", V::I((160.0 * crate::janela::escala()) as i64)), ("fontScale", V::F(1.0)), ("fontWeightAdjustment", V::I(0)), ("hardKeyboardHidden", V::I(1)), ("keyboard", V::I(2)), ("keyboardHidden", V::I(1)), ("mcc", V::I(0)), ("mnc", V::I(0)),
+        ("navigation", V::I(1)), ("navigationHidden", V::I(2)), ("orientation", V::I(2)), ("screenHeightDp", V::I((h as f32 / crate::janela::escala()) as i64)), ("screenLayout", V::I(0x264)), ("screenWidthDp", V::I((w as f32 / crate::janela::escala()) as i64)), ("smallestScreenWidthDp", V::I((w.min(h) as f32 / crate::janela::escala()) as i64)), ("touchscreen", V::I(if crate::janela::tem_toque() { 3 } else { 1 })), ("uiMode", V::I(0x21)), ("locale", V::L(loc))])
 }
 fn file(p: &str) -> V { V::L(with("java/io/File", &[("path", st(p))])) }
 
@@ -105,7 +105,7 @@ fn call2(o: usize, m: &M, a: &[V]) -> Option<V> {
             if n.ends_with("Value") { return obj(o)?.f.lock().unwrap().get("value").copied() } }
         ("android/content/res/Configuration", "getLocales") => return Some(V::L(new("android/os/LocaleList", K::Arr(vec![obj(o)?.f.lock().unwrap().get("locale").copied()?.l()])))),
         ("android/content/res/Resources", "getConfiguration") => return Some(V::L(config())),
-        ("android/content/res/Resources", "getDisplayMetrics") => { let (w, h) = android::size(); return Some(V::L(with("android/util/DisplayMetrics", &[("density", V::F(1.0)), ("scaledDensity", V::F(1.0)), ("densityDpi", V::I(160)), ("widthPixels", V::I(w as i64)), ("heightPixels", V::I(h as i64)), ("xdpi", V::F(96.0)), ("ydpi", V::F(96.0))]))) }
+        ("android/content/res/Resources", "getDisplayMetrics") => { let (w, h) = android::size(); return Some(V::L(with("android/util/DisplayMetrics", &[("density", V::F(crate::janela::escala())), ("scaledDensity", V::F(crate::janela::escala())), ("densityDpi", V::I((160.0 * crate::janela::escala()) as i64)), ("widthPixels", V::I(w as i64)), ("heightPixels", V::I(h as i64)), ("xdpi", V::F(96.0)), ("ydpi", V::F(96.0))]))) }
         ("org/fmod/AudioDevice", "init") => return Some(V::I(crate::sles::trilha_abrir(o, arg(0).i(), arg(1).i()) as i64)),
         ("org/fmod/AudioDevice", "write") => { crate::sles::trilha_tocar(o, arg(0).l(), arg(1).i()); return ok }
         ("org/fmod/AudioDevice", "close") => { crate::sles::trilha_fechar(o); return ok }
@@ -168,8 +168,9 @@ fn teclado(a: &[V]) -> Pedido {
     let t = a.iter().find_map(|v| obj(v.l()).and_then(|o| if let K::Prim(b, 1) = &*o.k.lock().unwrap() { Some(String::from_utf8_lossy(b).trim_end_matches('\0').to_string()) } else { None })).unwrap_or_default();
     let manual = a.last().and_then(|v| obj(v.l())).and_then(|o| o.f.lock().unwrap().get("arg12").map(|v| v.i() != 0)).unwrap_or(false);
     let c = a.last().and_then(|v| obj(v.l())).map(|o| { let f = o.f.lock().unwrap(); let n = |i: usize| match f.get(&format!("arg{i}")) { Some(V::F(x)) => *x as f64, Some(v) => v.i() as f64, None => 0.0 };
+        let z = crate::janela::escala() as f64;
         // tipos 5 e 9: senha e senha nova; o olho muda para 6 e 10
-        crate::janela::Caixa { x: n(0) as i32, y: n(1) as i32, w: n(2) as i32, h: n(3) as i32, fonte: n(4), cor: n(8) as i64 as u32, senha: matches!(n(10) as i32, 5 | 9) } }).unwrap_or_default();
+        crate::janela::Caixa { x: (n(0) * z) as i32, y: (n(1) * z) as i32, w: (n(2) * z) as i32, h: (n(3) * z) as i32, fonte: n(4) * z, cor: n(8) as i64 as u32, senha: matches!(n(10) as i32, 5 | 9) } }).unwrap_or_default();
     Pedido::Teclado(a.first().map_or(0, |v| v.i()), t, manual, c)
 }
 fn helper_call(n: &str, a: &[V], t: &dyn Fn(usize) -> String) -> Option<V> {
