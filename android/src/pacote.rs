@@ -16,7 +16,7 @@ fn parte(d: &[u8], o: usize, t: usize) -> R<&[u8]> { o.checked_add(t).and_then(|
 fn bloco(d: &[u8]) -> R<(&[u8], &[u8])> { let t = n(d, 0, 4)?; Ok((parte(d, 4, t)?, &d[4 + t..])) }
 
 // ---- criptografia (libcrypto do sistema)
-fn cripto() -> R<P> { lib(&[c"libcrypto.so.3", c"libcrypto.so.1.1"]) }
+fn cripto() -> R<P> { lib(&[c"libcrypto.so.3", c"libcrypto.so.4", c"libcrypto.so.1.1"]) }
 fn sha256(partes: &[&[u8]]) -> R<[u8; 32]> { unsafe {
     let l = cripto()?; let c = fun!(l, "EVP_MD_CTX_new", () -> P)(); let mut o = [0u8; 32]; if c.is_null() { return Err("sem memória".into()) }
     let mut ok = fun!(l, "EVP_DigestInit_ex", (P, P, P) -> c_int)(c, fun!(l, "EVP_sha256", () -> P)(), std::ptr::null_mut()) == 1;
@@ -31,6 +31,11 @@ fn rsa(cert: &[u8], dados: &[u8], ass: &[u8]) -> R<bool> { unsafe {
     let ok = !k.is_null() && !c.is_null() && fun!(l, "EVP_DigestVerifyInit", (P, P, P, P, P) -> c_int)(c, z, fun!(l, "EVP_sha256", () -> P)(), z, k) == 1
         && fun!(l, "EVP_DigestVerify", (P, *const u8, usize, *const u8, usize) -> c_int)(c, ass.as_ptr(), ass.len(), dados.as_ptr(), dados.len()) == 1;
     fun!(l, "EVP_MD_CTX_free", (P) -> ())(c); fun!(l, "EVP_PKEY_free", (P) -> ())(k); fun!(l, "X509_free", (P) -> ())(x); Ok(ok) } }
+
+/// Confere a própria criptografia do sistema com um certificado de teste, assinado por ele mesmo: o original passa e o alterado não.
+pub fn provar_cripto() -> R<()> { let c: &[u8] = include_bytes!("prova.der"); let t = 4 + ((parte(c, 6, 2)?[0] as usize) << 8 | c[7] as usize); let (corpo, ass) = (parte(c, 4, t)?, &c[c.len() - 256..]);
+    if hex(&sha256(&[b"a", b"bc"])?) != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" { return Err("SHA-256 errado".into()) }
+    let mut ruim = corpo.to_vec(); ruim[t / 2] ^= 1; if rsa(c, corpo, ass)? && !rsa(c, &ruim, ass)? { Ok(()) } else { Err("verificação de assinatura errada".into()) } }
 
 // ---- ZIP
 pub struct Item { metodo: usize, comp: usize, tam: usize, pos: usize }
@@ -188,6 +193,7 @@ pub fn preparar() -> R<PathBuf> {
     fn zip(e: &[(&str, &[u8])]) -> Vec<u8> { let (mut d, mut c) = (vec![], vec![]); for (k, v) in e { let p = d.len() as u32; let t = (v.len() as u32).to_le_bytes(); let nl = (k.len() as u16).to_le_bytes();
         d.extend(b"PK\x03\x04"); d.extend([0; 14]); d.extend(t); d.extend(t); d.extend(nl); d.extend([0, 0]); d.extend(k.bytes()); d.extend(*v); c.extend(b"PK\x01\x02"); c.extend([0; 16]); c.extend(t); c.extend(t); c.extend(nl); c.extend([0; 12]); c.extend(p.to_le_bytes()); c.extend(k.bytes()); }
         let (o, t, q) = (d.len() as u32, c.len() as u32, (e.len() as u16).to_le_bytes()); d.extend(c); d.extend(b"PK\x05\x06"); d.extend([0; 4]); d.extend(q); d.extend(q); d.extend(t.to_le_bytes()); d.extend(o.to_le_bytes()); d.extend([0, 0]); d }
+    #[test] fn cripto_do_sistema() { provar_cripto().unwrap() }
     #[test] fn zip_e_recusas() { let z = zip(&[("a/b.txt", b"oi"), ("AndroidManifest.xml", b"x")]); let i = itens(&z).unwrap(); assert_eq!(ler(&z, &i["a/b.txt"]).unwrap(), b"oi"); assert!(conferir(&z).unwrap_err().contains("assinatura"));
         for k in 0..z.len() { let _ = itens(&z[..k]).map(|_| ()); let _ = conferir(&z[..k]); let _ = manifesto(&z[k..]); } assert!(itens(&zip(&[("a", b""), ("a", b"")])).is_err());
         let d = std::env::temp_dir().join(format!("camada-teste-{}", std::process::id())); assert!(extrair(&d, &[z]).is_err()); assert!(extrair(&d, &[zip(&[("x", b"")])]).is_err()); assert!(!d.exists()); }

@@ -180,7 +180,9 @@ static mut VM: usize = 0;
 pub fn vm() -> P { &raw mut VM as P }
 /// Cada thread tem o seu JNIEnv: o motor troca a tabela de funções dele por uma própria.
 pub fn env() -> P { thread_local! { static E: *mut usize = Box::leak(Box::new(&raw const TAB as usize)); } E.with(|e| *e as P) }
-pub unsafe fn init() {
+/// Uma vez só: preencher a tabela de novo com outra thread usando derrubaria essa thread.
+pub unsafe fn init() { static U: std::sync::Once = std::sync::Once::new(); U.call_once(|| unsafe { monta() }) }
+unsafe fn monta() {
     ATT.with(|a| a.set(true));
     for i in 0..233usize { let mut c = vec![0x48, 0xbf]; c.extend(i.to_le_bytes()); c.extend([0x48, 0xb8]); c.extend((missing as *const () as usize).to_le_bytes()); c.extend([0xff, 0xe0]); TAB[i] = crate::bionic::code(&c); }
     macro_rules! s { ($($r:expr => $f:expr),* $(,)?) => { $(for i in $r { TAB[i] = $f as *const () as usize; })* } }

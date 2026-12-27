@@ -52,7 +52,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: camada-android, path: bin }
       - run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends flatpak
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends flatpak librsvg2-common # o segundo lê o ícone SVG
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub org.gnome.Platform//50
           mkdir saida && BIN="$PWD/bin/camada-android" empacotar/flatpak.sh saida

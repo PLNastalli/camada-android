@@ -14,7 +14,7 @@ if [ "${1:-}" = --remover ]; then rm -f "$BIN" "$BIN.anterior" "$AT" "$IC"; echo
 [ "$(uname -sm)" = "Linux x86_64" ] || { echo "Só funciona em Linux x86-64."; exit 1; }
 command -v curl >/dev/null || { echo "Instale o curl primeiro."; exit 1; }
 falta=(); L="$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null || true)"
-for l in libEGL.so.1 libGLESv2.so.2 libX11.so.6 libXrandr.so.2 libcairo.so.2 libcrypto.so.3 libwebkit2gtk-4.1.so.0 libpulse-simple.so.0; do grep -q "$l" <<<"$L" || falta+=("$l"); done
+for l in libEGL.so.1 libGLESv2.so.2 libX11.so.6 libXrandr.so.2 libcairo.so.2 libcrypto.so libwebkit2gtk-4.1.so.0 libpulse-simple.so.0; do grep -q "$l" <<<"$L" || falta+=("$l"); done
 command -v bwrap >/dev/null || falta+=("bubblewrap (isolamento)")
 [ ${#falta[@]} = 0 ] || echo "Aviso: não encontrei ${falta[*]}. Veja os pacotes necessários no README."
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
