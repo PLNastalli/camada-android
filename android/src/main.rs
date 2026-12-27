@@ -68,6 +68,8 @@ fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // sem opções abre o launcher, que chama de volta com --jogar; vale também para atalhos antigos
     if args.is_empty() && !std::path::Path::new("/.flatpak-info").exists() { if let Some(l) = std::env::current_exe().ok().map(|e| e.with_file_name("camada-launcher")).filter(|l| l.exists()) { if std::process::Command::new(&l).arg("--versao").output().is_ok_and(|o| o.status.success()) { use std::os::unix::process::CommandExt; let e = std::process::Command::new(&l).exec(); eprintln!("[launcher] {e}; abrindo o jogo direto") } } }
+    // no Wayland nativo o jogo não precisa do servidor X
+    if sandbox::dentro() && std::env::var_os("DISPLAY").is_none() { sandbox::fechar_abstratos(); }
     args.retain(|a| a != "--jogar");
     if args.first().is_some_and(|a| a == "--webview") { unsafe { web::processo() } }
     if args.iter().any(|a| a == "--conferir") { std::process::exit(conferir()) }
@@ -82,6 +84,7 @@ fn main() {
     if args.iter().any(|a| a == "--atalho-do-jogo") { fala(integra::atalho_do_jogo(true).map(|_| "atalho da janela do jogo criado".into())) }
     if let Some(d) = args.iter().find_map(|a| a.strip_prefix("--importar=")) { fala(integra::importar(&pacote::base(), d).map(|n| format!("{n} ajustes importados"))) }
     if args.iter().any(|a| a == "--gpus") { unsafe { vulkan::listar() } return }
+    if args.iter().any(|a| a == "--isolamento") { fala(sandbox::conferir().map(|_| "ok".into())) }
     if args.iter().any(|a| a == "--monitores") { unsafe { janela::listar() } return }
     ajustes::aplicar(&pacote::base()); if !ajustes::ligado("CAMADA_QUER_SANDBOX", true) && !args.iter().any(|a| a == "--sem-sandbox") { args.push("--sem-sandbox".into()) }
     if std::env::var_os("CAMADA_CAPTURAS").is_none() { std::env::set_var("CAMADA_CAPTURAS", ajustes::capturas()) }

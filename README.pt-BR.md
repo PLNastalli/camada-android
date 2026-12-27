@@ -29,8 +29,8 @@ Os pacotes de cada distribuição estão no [README em inglês](README.md#instal
 - **Funciona nas telas de login, falta testar em partidas longas:** Vulkan, Wayland nativo e isolamento.
 - **Contas:** `camada-android --perfil=NOME` abre outra conta com dados separados, inclusive ao mesmo tempo.
 - **Launcher:** contas, busca de jogos, jogos recentes, perfis gráficos, placa de vídeo, monitor, plugins, atualização, importação do Sober e do Cordial e atalho na Steam, tudo sem terminal.
-- **Atualização:** ao abrir, o launcher baixa a versão publicada mais nova, confere e troca sozinho, nunca com o Roblox aberto. Nos ajustes dá para só ser avisado ou não procurar. Depois de `bash instalar.sh --voltar`, a versão que você largou não volta sozinha. O Flatpak e as cópias que não vieram do `instalar.sh` só avisam, e abrir o jogo sem o launcher não atualiza.
-- **Teclas no jogo:** F8 mostra FPS, CPU, GPU, memória e ping; F12 captura a tela; Shift+F12 grava (precisa do `ffmpeg`); F11 ou Alt+Enter alternam a tela cheia.
+- **Atualização:** ao abrir, o launcher baixa a versão publicada mais nova, confere e troca sozinho, nunca com o Roblox aberto. Nos ajustes dá para só ser avisado ou não procurar. Depois de `bash instalar.sh --voltar`, a versão que você largou não volta sozinha. Para atualizar o Flatpak, baixe o `camada-android.flatpak` novo e abra: ele instala por cima. O Flatpak e as cópias que não vieram do `instalar.sh` só avisam, e abrir o jogo sem o launcher não atualiza.
+- **Teclas no jogo:** F8 mostra FPS, CPU, GPU, memória e ping; F12 captura a tela; Shift+F12 grava (precisa do `ffmpeg`); Ctrl+V cola numa caixa de texto; F11 ou Alt+Enter alternam a tela cheia.
 - **Novo, falta testar no uso real:** voltar ao jogo quando a internet cai, menos FPS em segundo plano, sessão cifrada no chaveiro (desligada por padrão), importação e Steam.
 - **Testado só de forma simulada:** microfone, controle, mouse bruto, links `roblox://` e presença no Discord.
 - **Nunca testado de verdade:** tela de toque, G-Sync/FreeSync, placas AMD e Intel.
@@ -44,5 +44,17 @@ Não contorna anti-cheat, Play Integrity nem atestado de aparelho, e contribuiç
 Tudo fica em `~/.local/share/camada-android`. **Não compartilhe a pasta `dados`**: o arquivo `cookies` dá acesso à sua conta.
 
 O Roblox roda isolado pelo bubblewrap e não enxerga a sua pasta pessoal, os outros programas nem o D-Bus. Os relatórios de falha ficam só no seu computador; `camada-android --relatorio` mostra o último.
+
+### Isolamento no Ubuntu 24.04
+
+O Ubuntu bloqueia desde a 24.04 o recurso de que o bubblewrap precisa, e o jogo pode abrir sem isolamento. Se o launcher avisar, instale o perfil que o próprio Ubuntu oferece para o bubblewrap:
+
+```sh
+sudo apt install apparmor-profiles
+sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+Depois rode `camada-android --isolamento`: ele mostra `ok` quando o isolamento funciona.
 
 As opções, os detalhes e os projetos parecidos estão no [README em inglês](README.md).

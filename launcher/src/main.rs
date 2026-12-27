@@ -25,9 +25,10 @@ type Plugin = (String, String, bool);
 
 struct Launcher {
     tela: Tela, aba: Aba, sobre: Sobre, ajustes: Ajustes, contas: Vec<Conta>, atual: usize, avatar: Option<PathBuf>, roblox: Option<String>, jogos: Vec<Jogo>, tem_recentes: bool, carregando: bool,
-    achados: Vec<Jogo>, buscando: bool, busca: Entity<Campo>, nova: Entity<Campo>, jogando: Vec<Jogando>, aviso: Option<SharedString>, serie: usize, gpus: Vec<(String, String)>, monitores: Vec<(String, String)>, plugins: Vec<Plugin>, atualizacao: Option<Novidade>, sair: bool, ocupado: bool, fonte: SharedString,
+    achados: Vec<Jogo>, buscando: bool, busca: Entity<Campo>, nova: Entity<Campo>, jogando: Vec<Jogando>, aviso: Option<SharedString>, serie: usize, gpus: Vec<(String, String)>, monitores: Vec<(String, String)>, plugins: Vec<Plugin>, atualizacao: Option<Novidade>, isolamento: Option<String>, sair: bool, ocupado: bool, fonte: SharedString,
 }
 
+const AJUDA_ISOLAMENTO: &str = "https://github.com/PLNastalli/camada-android#ubuntu-2404-and-the-sandbox";
 const ABERTO: &str = "O Roblox já está aberto nesta conta, em outra janela. Clique em Jogar de novo para fechar e abrir outra vez.";
 impl Launcher {
     fn novo(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -36,7 +37,7 @@ impl Launcher {
         let nova = cx.new(|cx| Campo::novo("nome da conta (letras, números, - e _)", cx).ao_enter(move |t, _, cx| { let t = t.to_string(); let _ = eu2.update(cx, |s, cx| s.criar_conta(&t, cx)); }));
         let nomes = cx.text_system().all_font_names(); let fonte = ["Inter", "Adwaita Sans", "Cantarell", "Noto Sans", "Ubuntu", "DejaVu Sans"].into_iter().find(|f| nomes.iter().any(|n| n == f)).unwrap_or("sans-serif").into();
         let ajustes = Ajustes::ler(); let contas = dados::contas(); let ult = ajustes.valor("conta", "principal"); let atual = contas.iter().position(|c| c.perfil == ult).unwrap_or(0);
-        let mut s = Launcher { tela: Tela::Inicio, aba: Aba::Geral, sobre: Sobre::Nada, ajustes, contas, atual, avatar: None, roblox: dados::roblox(), jogos: vec![], tem_recentes: false, carregando: false, achados: vec![], buscando: false, busca, nova, jogando: vec![], aviso: None, serie: 0, gpus: vec![], monitores: vec![], plugins: vec![], atualizacao: None, sair: false, ocupado: false, fonte };
+        let mut s = Launcher { tela: Tela::Inicio, aba: Aba::Geral, sobre: Sobre::Nada, ajustes, contas, atual, avatar: None, roblox: dados::roblox(), jogos: vec![], tem_recentes: false, carregando: false, achados: vec![], buscando: false, busca, nova, jogando: vec![], aviso: None, serie: 0, gpus: vec![], monitores: vec![], plugins: vec![], atualizacao: None, isolamento: None, sair: false, ocupado: false, fonte };
         match std::env::var("CAMADA_LAUNCHER_TELA").as_deref() { Ok("graficos") => { s.tela = Tela::Ajustes; s.aba = Aba::Graficos } Ok("geral") => s.tela = Tela::Ajustes, Ok("contas") => { s.tela = Tela::Ajustes; s.aba = Aba::Contas } Ok("ferramentas") => { s.tela = Tela::Ajustes; s.aba = Aba::Ferramentas } Ok("plugins") => { s.tela = Tela::Ajustes; s.aba = Aba::Plugins } _ => {} }
         s.carregar(cx); s.sondar(cx); s.fundo(cx, dados::limpar, |_, _, _| {}); s.novidades(cx);
         cx.observe_window_activation(window, |s, w, cx| if w.is_window_active() { s.reler(cx) }).detach(); s
@@ -60,6 +61,7 @@ impl Launcher {
     fn sondar(&mut self, cx: &mut Context<Self>) {
         let par = |t: String| t.lines().filter_map(|l| l.split_once('\t').map(|(a, b)| (a.to_string(), b.to_string()))).collect::<Vec<_>>();
         self.fundo(cx, move || (par(dados::pedir(&["--gpus"]).unwrap_or_default()), par(dados::pedir(&["--monitores"]).unwrap_or_default())), |s, (g, m), _| { s.gpus = g; s.monitores = m }); self.ler_plugins(cx);
+        self.fundo(cx, || dados::pedir(&["--isolamento"]).err(), |s, r, _| s.isolamento = r);
     }
     fn ler_plugins(&mut self, cx: &mut Context<Self>) { self.fundo(cx, || dados::pedir(&["--plugins"]).unwrap_or_default(), |s, t, _| s.plugins = t.lines().filter_map(|l| { let (n, r) = l.split_once(": ")?; let (e, p) = r.split_once("; ")?; Some((n.into(), p.into(), e == "ativo")) }).collect()); }
     /// Ao voltar para a janela ou fechar o jogo: a conta pode ter entrado, a lista de jogos mudado, e a versão baixada já pode entrar.
@@ -157,6 +159,7 @@ impl Launcher {
                     .child(div().flex().gap_3().pt_5()
                         .child(self.botao("jogar", if aberto { "Aberto" } else { "Jogar" }, true).h(px(44.)).px_6().text_size(px(16.)).when(aberto, |d| d.opacity(0.6)).when(!aberto, |d| d.child(icone("jogar", 16., 0xffffff))).on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.jogar(None, cx))))
                         .child(self.botao("entrar", "Entrar em…", false).h(px(44.)).px_5().text_size(px(16.)).child(icone("elo", 17., 0xffffff)).on_click(cx.listener(|s, _: &ClickEvent, w, cx| { s.sobre = Sobre::Entrar; s.achados.clear(); let f = s.busca.read(cx).foco.clone(); f.focus(w, cx); cx.notify() }))))
+                    .when_some(self.isolamento.clone().filter(|_| self.ajustes.valor("sandbox", "1") == "1"), |d, m| d.child(div().id("isolamento").mt_4().px_3().py_2().rounded(px(10.)).bg(rgb(0x5a3a1c)).text_size(px(13.)).cursor_pointer().hover(|d| d.bg(rgb(0x6b4724))).child(format!("O Roblox vai abrir sem isolamento: {m} Clique para ver como resolver.")).on_click(|_, _, cx| cx.open_url(AJUDA_ISOLAMENTO))))
                     .when_some(self.atualizacao.clone(), |d, v| d.child(div().id("nova").mt_4().px_3().py_2().rounded(px(10.)).bg(rgb(PAINEL)).text_size(px(13.)).cursor_pointer().hover(|d| d.bg(rgb(CARTAO))).child(match v { _ if self.ocupado => "Atualizando…".to_string(), Novidade::Saiu(v) => format!("A versão {v} saiu. Clique para atualizar."), Novidade::Espera(v) => format!("A versão {v} já foi baixada e entra quando o Roblox fechar."), Novidade::Pronta(v) => format!("Atualizado para a {v}. Clique para reabrir o launcher.") }).on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.atualizar(cx))))))
                 .child(div().relative().flex_none().size(px(lado)).child(img("logo.svg").size_full()).when_some(self.avatar.clone(), |d, p| d.child(img(p).absolute().left(px(lado * 0.17)).top(px(-lado * 0.06)).size(px(lado * 0.66)).object_fit(ObjectFit::Contain)))))
             .child(div().flex_none().flex().flex_col().rounded_b(r).bg(rgb(PAINEL)).border_t_1().border_color(rgb(0x34343a)).px(px(24.)).pt_3().pb_3().gap_1()

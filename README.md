@@ -89,15 +89,29 @@ This repository contains no Roblox files. Roblox doesn't offer the APK as a dire
 camada-android --apk=base.apk --apk=split_config.x86_64.apk
 ```
 
-New versions are checked once a day, or every time you open the game while Roblox is older than 2.750, because on a 16 GB card those versions left only 64 MB for textures. The previous one is kept: if a new version fails to run for 10 seconds in two launches, the old one comes back. You can also go back with `--voltar-versao`.
+New versions are checked once a day, or once an hour while Roblox is older than 2.750 or after a check that failed, because on a 16 GB card those versions left only 64 MB for textures. The previous one is kept: if a new version fails to run for 10 seconds in two launches, the old one comes back and the launcher says so. Closing the window yourself early doesn't count. You can also go back with `--voltar-versao`.
 
 ## Your data and the sandbox
 
 Everything is in `~/.local/share/camada-android`: Roblox in `roblox/`, your session in `dados/`. **Never share `dados/`**, because `dados/cookies` gives access to your account.
 
-Roblox runs under [bubblewrap](https://github.com/containers/bubblewrap): it can't see your home folder, other processes or D-Bus, and can only write to `dados/` and its own screenshots folder. It can still use the network, the graphics card, sound, the microphone and input devices. On X11, any program can also watch the others' windows and keys; native Wayland avoids that. Check it with `--testar-sandbox`. Without bubblewrap it runs unprotected and says so.
+Roblox runs under [bubblewrap](https://github.com/containers/bubblewrap): it can't see your home folder, other processes or D-Bus, and can only write to `dados/` and its own screenshots folder. It can still use the network, the graphics card, sound, the microphone and input devices. On X11, any program can also watch the others' windows and keys; native Wayland avoids that. Check it with `--testar-sandbox`. Of your terminal's environment variables, it only sees the ones for graphics, sound, language and this program. Without a working bubblewrap it runs unprotected, and the launcher says so on its first screen.
+
+On native Wayland the X server is out of reach too. Part of that needs Linux 6.12 or newer: on older kernels, a program inside the sandbox can still try to connect to the X server, which may or may not ask it for a key.
 
 Crash reports stay on your computer, in `dados/falhas`, and nothing is sent. `--relatorio` prints the latest one, to paste into an issue.
+
+### Ubuntu 24.04 and the sandbox
+
+Since 24.04, Ubuntu blocks the feature bubblewrap needs, so the game may open without the sandbox. If the launcher warns about it, install the profile Ubuntu itself offers for bubblewrap:
+
+```sh
+sudo apt install apparmor-profiles
+sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+Then run `camada-android --isolamento`: it prints `ok` when the sandbox works.
 
 ## Launcher
 
@@ -112,16 +126,17 @@ Everything below can be set in the launcher, without a terminal:
 
 To show game names, pictures and search results, the launcher asks Roblox's public web services, without sending your session. It also asks GitHub whether there is a new version.
 
-**Updates:** when the launcher opens, it downloads a newer published version in the background, checks its SHA-256 and that it runs, and swaps it in. It never swaps while Roblox is open, and a failed download changes nothing. In the settings you can choose to only be told, or not to check at all. After `bash instalar.sh --voltar`, the version you left doesn't come back by itself. The Flatpak and copies not installed by `instalar.sh` only show a notice, and starting the game without the launcher doesn't update.
+**Updates:** when the launcher opens, it downloads a newer published version in the background, checks its SHA-256 and that it runs, and swaps it in. It never swaps while Roblox is open, and a failed download changes nothing. In the settings you can choose to only be told, or not to check at all. After `bash instalar.sh --voltar`, the version you left doesn't come back by itself. To update the Flatpak, download the new `camada-android.flatpak` and open it: it installs over the old one. The Flatpak and copies not installed by `instalar.sh` only show a notice, and starting the game without the launcher doesn't update.
 
 | Key | In the game |
 |---|---|
 | F8 | overlay: FPS, slowest frame, CPU, GPU, memory, ping to Roblox's site |
 | F12 | screenshot |
 | Shift+F12 | start or stop recording, with the game's sound (needs `ffmpeg`) |
+| Ctrl+V | paste into a text box |
 | F11, Alt+Enter | full screen |
 
-Screenshots and recordings go to `camada-android` in your Pictures folder.
+Screenshots and recordings go to `camada-android` in your Pictures folder. If the window changes size, the recording goes on in a second file. Recording uses the graphics card when `ffmpeg` can (NVENC or VAAPI).
 
 ## Several accounts
 
@@ -154,6 +169,7 @@ A plugin is a separate program that receives notices, one JSON line at a time. I
 | `CAMADA_CHAVEIRO=1` | encrypt the session with the system keyring |
 | `CAMADA_MEDIDOR=1` | start with the overlay on |
 | `CAMADA_CAPTURAS=folder` | where screenshots and recordings go |
+| `CAMADA_GRAVADOR=libx264` | record with this ffmpeg encoder instead of the automatic choice |
 | `CAMADA_HZ=144` | report another refresh rate |
 | `CAMADA_MOUSE_BRUTO=0` | keep the system's mouse acceleration in the camera |
 | `CAMADA_MICROFONE=0` | the game only gets silence |

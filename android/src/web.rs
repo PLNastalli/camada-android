@@ -42,7 +42,7 @@ pub fn netscape(t: &str) -> String {
     t.split(';').filter_map(|c| { let p: Vec<&str> = c.trim().split('\t').collect(); (matches!(p.len(), 6 | 7) && p[0].trim_start_matches("#HttpOnly_").ends_with("roblox.com")).then(|| format!("{}={}", p[5], p.get(6).unwrap_or(&""))) }).collect::<Vec<_>>().join("; ")
 }
 pub unsafe fn restaurar() { let d = std::fs::read(arq("cookies")).unwrap_or_default(); let c = crate::chaveiro::abrir(&d).unwrap_or_else(|| { println!("[sessão] sem a chave do chaveiro; será preciso entrar de novo"); String::new() }); crate::app::cookies_set(DOM, c.trim()); }
-pub unsafe fn salvar() { static U: Mutex<String> = Mutex::new(String::new()); let c = netscape(&crate::app::cookies_get(DOM)); let mut u = U.lock().unwrap(); if !c.is_empty() && *u != c { grava("cookies", &crate::chaveiro::fechar(&c)); *u = c; } }
+pub unsafe fn salvar() { static U: Mutex<String> = Mutex::new(String::new()); let c = netscape(&crate::app::cookies_get(DOM)); let mut u = U.lock().unwrap(); if !c.is_empty() && *u != c { if let Some(f) = crate::chaveiro::fechar(&c) { grava("cookies", &f); *u = c; } } }
 static USUARIO: Mutex<Option<J>> = Mutex::new(None);
 pub fn usuario() -> J { USUARIO.lock().unwrap().get_or_insert_with(|| std::fs::read_to_string(arq("usuario.json")).map(|t| json(&t)).unwrap_or(J::Nada)).clone() }
 /// Só o que o próprio login informou; sem o dado, o motor recebe "não", como antes.
