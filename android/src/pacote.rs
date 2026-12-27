@@ -165,7 +165,7 @@ fn baixar(b: &Path) -> R<String> {
 }
 /// --instalar: baixa (ou usa os arquivos dados) mostrando uma janela de progresso, se houver tela.
 pub fn instalar(arquivos: Vec<String>) -> i32 {
-    let faz = move || -> R<String> { let b = base(); io(std::fs::create_dir_all(&b), "criar pasta")?; if arquivos.is_empty() { baixar(&b) } else { let v: R<Vec<_>> = arquivos.iter().map(|a| io(std::fs::read(a), a)).collect(); extrair(&b, &v?) }.inspect(|_| { let _ = crate::integra::atalho_do_jogo(); }) };
+    let faz = move || -> R<String> { let b = base(); io(std::fs::create_dir_all(&b), "criar pasta")?; if arquivos.is_empty() { baixar(&b) } else { let v: R<Vec<_>> = arquivos.iter().map(|a| io(std::fs::read(a), a)).collect(); extrair(&b, &v?) }.inspect(|_| { let _ = crate::integra::atalho_do_jogo(false); }) };
     static FIM: Mutex<Option<R<String>>> = Mutex::new(None); let t = std::thread::spawn(move || { let r = faz(); match &r { Ok(v) => fase(&format!("Roblox {v} pronto.")), Err(e) => { fase(&format!("Erro: {e}")) } } *FIM.lock().unwrap() = Some(r) });
     if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() { let _ = unsafe { janela(&FIM) }; }
     let _ = t.join(); let ok = matches!(&*FIM.lock().unwrap(), Some(Ok(_))); if ok { 0 } else { 1 }

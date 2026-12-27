@@ -63,7 +63,7 @@ fn main() {
     if args.iter().any(|a| a == "--ha-versao-nova") { fala(integra::nova().map(|v| v.unwrap_or_default())) }
     if args.iter().any(|a| a == "--atualizar") { fala(integra::atualizar()) }
     if args.iter().any(|a| a == "--steam") { fala(integra::steam()) }
-    if args.iter().any(|a| a == "--atalho-do-jogo") { fala(integra::atalho_do_jogo().map(|_| "atalho da janela do jogo criado".into())) }
+    if args.iter().any(|a| a == "--atalho-do-jogo") { fala(integra::atalho_do_jogo(true).map(|_| "atalho da janela do jogo criado".into())) }
     if let Some(d) = args.iter().find_map(|a| a.strip_prefix("--importar=")) { fala(integra::importar(&pacote::base(), d).map(|n| format!("{n} ajustes importados"))) }
     if args.iter().any(|a| a == "--gpus") { unsafe { vulkan::listar() } return }
     if args.iter().any(|a| a == "--monitores") { unsafe { janela::listar() } return }
@@ -80,7 +80,7 @@ fn main() {
     let link = args.iter().find(|a| a.starts_with("roblox:") || a.starts_with("roblox-player:")); if let Some(l) = link { if links::normal(l).is_none() { eprintln!("erro: link do Roblox inválido"); std::process::exit(2) } if links::entregar(&dados, links::normal(l).as_deref()) { return } } let link = link.and_then(|l| links::normal(l));
     if !sandbox::dentro() && !args.iter().any(|a| a.starts_with("--testar-") || a == "--so-analisar" || a == "--so-carregar") && links::entregar(&dados, None) { println!("O Roblox já está aberto neste perfil. Para abrir outra conta ao mesmo tempo: camada-android --perfil=NOME"); return }
     let only = args.iter().any(|a| a == "--so-analisar");
-    if !only && !sandbox::dentro() { let _ = integra::atalho_do_jogo(); } // o AppImage e quem atualizou pelo launcher não passam pelo instalador
+    if !only && !sandbox::dentro() { let _ = integra::atalho_do_jogo(false); } // o AppImage e quem atualizou pelo launcher não passam pelo instalador
     let p = match args.iter().find(|a| !a.starts_with("--") && !a.starts_with("roblox:") && !a.starts_with("roblox-player:")) { Some(p) => p.clone(), None => match pacote::preparar() { Err(e) => { eprintln!("erro: {e}"); std::process::exit(1) }
         Ok(d) => { std::env::set_var("CAMADA_ASSETS", d.join("assets")); std::env::set_var("CAMADA_DADOS", &dados); std::env::set_var("CAMADA_VERSAO", java::versao()); d.join("libroblox.so").to_string_lossy().into_owned() } } }; let p = &p;
     if let Ok(v) = std::env::var("CAMADA_VERSAO") { let _ = java::VERSAO.set(v); }
