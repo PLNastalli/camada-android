@@ -1,4 +1,4 @@
-//! OpenSL ES mínimo (motor, mixagem e tocador com fila de buffers) sobre o PulseAudio/PipeWire. Sem gravação.
+//! OpenSL ES mínimo (motor, mixagem e tocador com fila de buffers) e gravador, sobre o PulseAudio/PipeWire.
 use crate::c::*;
 use std::{collections::VecDeque, sync::{atomic::{AtomicU32, AtomicU64, Ordering::SeqCst}, Arc, Condvar, Mutex, OnceLock}, thread::JoinHandle};
 type U = u32;
@@ -19,15 +19,16 @@ const N: [&str; 5] = ["SL_IID_ENGINE", "SL_IID_PLAY", "SL_IID_ANDROIDSIMPLEBUFFE
 fn iid(i: usize) -> usize { static V: OnceLock<[usize; 5]> = OnceLock::new(); &V.get_or_init(|| std::array::from_fn(|i| Box::leak(Box::new([i as u64 + 1, 0x6361_6d61_6461u64])) as *mut _ as usize))[i] as *const usize as usize }
 fn novo(tipo: u8, fmt: Fmt, max: usize) -> *mut Itf {
     let a = Arc::new(Alvo { fila: Mutex::new(Fila { estado: 1, ..Default::default() }), cv: Condvar::new(), th: Mutex::new(None), fmt, max, tipo, itfs: Default::default() });
-    if tipo == 2 { let b = a.clone(); *a.th.lock().unwrap() = Some(std::thread::Builder::new().name("camada-audio".into()).spawn(move || tocar(&b)).unwrap()); }
+    if tipo >= 2 { let b = a.clone(); *a.th.lock().unwrap() = Some(std::thread::Builder::new().name(if tipo == 2 { "camada-audio" } else { "camada-mic" }.into()).spawn(move || if tipo == 2 { tocar(&b) } else { gravar(&b) }).unwrap()); }
     Box::into_raw(Box::new(Itf { vt: v![10; 0 => ok, 1 => ok, 2 => estado, 3 => interface, 4 => ok, 5 => ok, 6 => destruir, 7 => ok, 8 => ok, 9 => ok], p: Arc::into_raw(a) }))
 }
 unsafe extern "C" fn estado(_: *mut Itf, o: *mut U) -> U { *o = 2; 0 }
 unsafe extern "C" fn interface(s: *mut Itf, id: usize, o: *mut usize) -> U {
     let a = &*(*s).p; let Some(k) = (0..5).find(|i| *(iid(*i) as *const usize) == id) else { return NAO };
-    let t = match (a.tipo, k) { (0, 0) => v![15; 2 => tocador, 7 => mixagem],
+    let t = match (a.tipo, k) { (0, 0) => v![15; 2 => tocador, 3 => gravador, 7 => mixagem],
         (2, 1) => v![12; 0 => set_play, 1 => get_play, 2 => duracao, 3 => posicao, 4 => ok, 5 => ok],
-        (2, 2) => v![4; 0 => por, 1 => limpar, 2 => fila, 3 => registrar], (2, 3) => v![4; 0 => ok], _ => return NAO };
+        (3, 4) => v![12; 0 => set_play, 1 => get_play, 2 => ok, 3 => posicao, 4 => ok, 5 => ok],
+        (2 | 3, 2) => v![4; 0 => por, 1 => limpar, 2 => fila, 3 => registrar], (2 | 3, 3) => v![4; 0 => ok], _ => return NAO };
     let mut l = a.itfs.lock().unwrap(); let p = match l.iter().find(|e| e.0 == k) { Some(e) => e.1, None => { let p = Box::into_raw(Box::new(Itf { vt: t, p: (*s).p })) as usize; l.push((k, p)); p } }; *o = p; 0
 }
 unsafe extern "C" fn destruir(s: *mut Itf) {
@@ -37,12 +38,18 @@ unsafe extern "C" fn destruir(s: *mut Itf) {
 }
 unsafe extern "C" fn mixagem(_: *mut Itf, o: *mut *mut Itf) -> U { *o = novo(1, Fmt::default(), 0); 0 }
 unsafe extern "C" fn tocador(_: *mut Itf, o: *mut *mut Itf, src: *const [*const U; 2]) -> U {
-    let [loc, f] = *src; if loc.is_null() || f.is_null() || *loc != 0x8000_07bd || !matches!(*f, 2 | 4) { return NAO }
+    let Some((m, n)) = formato(*src) else { return NAO }; diz(&format!("tocador criado: {} Hz, {} canais, {n} buffers", m.rate, m.ch)); *o = novo(2, m, n); 0
+}
+unsafe extern "C" fn gravador(_: *mut Itf, o: *mut *mut Itf, _: usize, dst: *const [*const U; 2]) -> U {
+    let Some((m, n)) = formato(*dst) else { return NAO }; diz(&format!("gravador criado: {} Hz, {} canais, {n} buffers", m.rate, m.ch)); *o = novo(3, m, n); 0
+}
+/// Fila de buffers + formato PCM -> (formato, quantidade de buffers).
+unsafe fn formato([loc, f]: [*const U; 2]) -> Option<(Fmt, usize)> {
+    if loc.is_null() || f.is_null() || *loc != 0x8000_07bd || !matches!(*f, 2 | 4) { return None }
     let (ch, rate, bits, rep) = (*f.add(1), *f.add(2) / 1000, *f.add(4), if *f == 4 { *f.add(7) } else { 0 });
-    let pa = match (bits, rep) { (8, _) => 0, (16, _) => 3, (32, 3) => 5, (32, _) => 7, _ => return NAO };
-    if ch == 0 || ch > 8 || rate == 0 { return NAO }
-    let m = Fmt { pa, rate, ch: ch as u8, bytes: (bits / 8 * ch) as usize }; diz(&format!("tocador criado: {rate} Hz, {ch} canais, {bits} bits, {} buffers", *loc.add(1)));
-    *o = novo(2, m, *loc.add(1) as usize); 0
+    let pa = match (bits, rep) { (8, _) => 0, (16, _) => 3, (32, 3) => 5, (32, _) => 7, _ => return None };
+    if ch == 0 || ch > 8 || rate == 0 { return None }
+    Some((Fmt { pa, rate, ch: ch as u8, bytes: (bits / 8 * ch) as usize }, *loc.add(1) as usize))
 }
 unsafe extern "C" fn set_play(s: *mut Itf, e: U) -> U { let a = &*(*s).p; a.fila.lock().unwrap().estado = e; a.cv.notify_all(); 0 }
 unsafe extern "C" fn get_play(s: *mut Itf, o: *mut U) -> U { *o = (*(*s).p).fila.lock().unwrap().estado; 0 }
@@ -89,15 +96,17 @@ pub fn trilha_fechar(o: usize) {
 }
 
 struct Pulse { h: P, write: unsafe extern "C" fn(P, *const c_void, usize, *mut c_int) -> c_int, free: unsafe extern "C" fn(P) }
-unsafe fn abrir(f: Fmt) -> Option<Pulse> {
+unsafe fn abrir(f: Fmt) -> Option<Pulse> { conectar(f, false) }
+/// Com `mic`, a mesma estrutura serve à gravação: `write` passa a ser pa_simple_read, que tem os mesmos argumentos.
+unsafe fn conectar(f: Fmt, mic: bool) -> Option<Pulse> {
     if cfg!(test) { return None }
     let l = dlopen(c"libpulse-simple.so.0".as_ptr(), 2); if l.is_null() { return None }
     let g = |n: &std::ffi::CStr| { let p = dlsym(l, n.as_ptr()); (!p.is_null()).then_some(p) };
     let new: unsafe extern "C" fn(S, S, c_int, S, S, *const [U; 3], P, *const [U; 5], *mut c_int) -> P = std::mem::transmute(g(c"pa_simple_new")?);
     let alvo = f.rate as usize * f.bytes * 60 / 1000; let mut e = 0;
-    let h = new(std::ptr::null(), c"Roblox (camada-android)".as_ptr(), 1, std::ptr::null(), c"jogo".as_ptr(), &[f.pa as U, f.rate, f.ch as U], std::ptr::null_mut(), &[!0, alvo as U, !0, !0, !0], &mut e);
+    let h = new(std::ptr::null(), c"Roblox (camada-android)".as_ptr(), 1 + mic as c_int, std::ptr::null(), if mic { c"microfone" } else { c"jogo" }.as_ptr(), &[f.pa as U, f.rate, f.ch as U], std::ptr::null_mut(), &[!0, if mic { !0 } else { alvo as U }, !0, !0, if mic { alvo as U / 3 } else { !0 }], &mut e);
     if h.is_null() { return None }
-    Some(Pulse { h, write: std::mem::transmute(g(c"pa_simple_write")?), free: std::mem::transmute(g(c"pa_simple_free")?) })
+    Some(Pulse { h, write: std::mem::transmute(g(if mic { c"pa_simple_read" } else { c"pa_simple_write" })?), free: std::mem::transmute(g(c"pa_simple_free")?) })
 }
 fn tocar(a: &Alvo) {
     let mudo = std::env::var_os("CAMADA_MUDO").is_some(); let mut saida: Option<Option<Pulse>> = None;
@@ -116,6 +125,24 @@ fn tocar(a: &Alvo) {
     }
     if let Some(Some(p)) = saida { unsafe { (p.free)(p.h) } }
 }
+/// CAMADA_MICROFONE=0 desliga; o jogo recebe silêncio.
+pub fn microfone() -> bool { std::env::var("CAMADA_MICROFONE").map_or(true, |v| v != "0") }
+/// O microfone só fica aberto enquanto o motor está gravando.
+fn gravar(a: &Alvo) {
+    let mut ent: Option<Option<Pulse>> = None; let fecha = |e: &mut Option<Option<Pulse>>| if let Some(p) = e.take() { if let Some(p) = p { unsafe { (p.free)(p.h) } } diz("microfone fechado") };
+    loop {
+        let (b, n) = { let mut f = a.fila.lock().unwrap(); while !f.quit && (f.estado != 3 || f.q.is_empty()) { if f.estado != 3 && ent.is_some() { drop(f); fecha(&mut ent); f = a.fila.lock().unwrap(); continue } f = a.cv.wait(f).unwrap(); } if f.quit { break } f.q[0] };
+        let s = ent.get_or_insert_with(|| { let s = if microfone() { unsafe { conectar(a.fmt, true) } } else { None }; diz(if s.is_some() { "microfone aberto" } else { "microfone indisponível ou desligado: enviando silêncio" }); s });
+        let mut e = 0; let foi = s.as_ref().is_some_and(|p| unsafe { (p.write)(p.h, b as _, n, &mut e) } == 0);
+        if !foi { if let Some(p) = s.take() { diz(&format!("microfone perdido (erro {e})")); unsafe { (p.free)(p.h) } } std::thread::sleep(std::time::Duration::from_micros((n / a.fmt.bytes) as u64 * 1_000_000 / a.fmt.rate as u64)); }
+        // limpar a fila no meio da leitura (parada) descarta o bloco
+        let (cb, ctx) = { let mut f = a.fila.lock().unwrap(); if f.quit { break } if f.q.front() != Some(&(b, n)) { continue } if !foi { unsafe { std::ptr::write_bytes(b as *mut u8, if a.fmt.pa == 0 { 128 } else { 0 }, n) } } f.q.pop_front(); f.i = f.i.wrapping_add(1); (f.cb, f.ctx) };
+        if cb != 0 { let i = a.itfs.lock().unwrap().iter().find(|e| e.0 == 2).map_or(0, |e| e.1); let g: unsafe extern "C" fn(usize, usize) = unsafe { std::mem::transmute(cb) }; unsafe { g(i, ctx) } }
+    }
+    fecha(&mut ent);
+}
+/// --testar-microfone: grava 1 s e mostra só o volume; nada é guardado.
+pub unsafe fn testar_microfone() { let f = Fmt { pa: 3, rate: 48000, ch: 1, bytes: 2 }; let Some(p) = conectar(f, true) else { println!("[microfone] indisponível"); return }; let mut b = vec![0i16; 48000]; let mut e = 0; let r = (p.write)(p.h, b.as_mut_ptr() as _, 96000, &mut e); (p.free)(p.h); println!("[microfone] lido: {}, maior amostra {}", r == 0, b.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0)) }
 unsafe extern "C" fn criar(o: *mut *mut Itf) -> U { *o = novo(0, Fmt::default(), 0); diz("motor OpenSL ES criado"); 0 }
 pub fn get(n: &str) -> Option<usize> { if n == "slCreateEngine" { return Some(criar as *const () as usize) } N.iter().position(|x| *x == n).map(iid) }
 
@@ -150,7 +177,12 @@ pub unsafe fn testar() {
         let mut g: *mut Itf = std::ptr::null_mut(); assert_eq!(m!(e, 3, (usize, *mut *mut Itf), id("SL_IID_ENGINE"), &mut g), 0);
         let mut p: *mut Itf = std::ptr::null_mut(); let loc = [0x8000_07bdu32, 2]; let f = [2u32, 2, 48_000_000, 16, 16, 3, 2];
         assert_eq!(m!(g, 2, (*mut *mut Itf, *const [*const U; 2]), &mut p, &[loc.as_ptr(), f.as_ptr()]), 0);
-        assert_eq!(m!(g, 3, ()), NAO); // microfone
+        // microfone: sem servidor de som nos testes, chega silêncio no ritmo certo e a parada interrompe
+        static V: AtomicU32 = AtomicU32::new(0); unsafe extern "C" fn mic(_: usize, c: usize) { V.fetch_add(c as u32, SeqCst); } let mut b = [7i16; 480]; let mut r: *mut Itf = std::ptr::null_mut(); let fm = [2u32, 1, 48_000_000, 16, 16, 4, 2];
+        assert_eq!(m!(g, 3, (*mut *mut Itf, usize, *const [*const U; 2]), &mut r, 0, &[loc.as_ptr(), fm.as_ptr()]), 0); let (mut rq, mut rr): (*mut Itf, *mut Itf) = (std::ptr::null_mut(), std::ptr::null_mut());
+        assert_eq!((m!(r, 3, (usize, *mut *mut Itf), id("SL_IID_ANDROIDSIMPLEBUFFERQUEUE"), &mut rq), m!(r, 3, (usize, *mut *mut Itf), id("SL_IID_RECORD"), &mut rr), m!(r, 3, (usize, *mut *mut Itf), id("SL_IID_PLAY"), &mut rr.clone())), (0, 0, NAO));
+        m!(rq, 3, (usize, usize), mic as *const () as usize, 1); m!(rq, 0, (usize, U), b.as_mut_ptr() as usize, 960); std::thread::sleep(std::time::Duration::from_millis(30)); assert_eq!(V.load(SeqCst), 0); // só grava quando mandam
+        m!(rr, 0, (U), 3); std::thread::sleep(std::time::Duration::from_millis(100)); assert_eq!((V.load(SeqCst), b), (1, [0; 480])); m!(rr, 0, (U), 1); destruir(r);
         let (mut q, mut y): (*mut Itf, *mut Itf) = (std::ptr::null_mut(), std::ptr::null_mut());
         assert_eq!(m!(p, 3, (usize, *mut *mut Itf), id("SL_IID_ANDROIDSIMPLEBUFFERQUEUE"), &mut q), 0); assert_eq!(m!(p, 3, (usize, *mut *mut Itf), id("SL_IID_PLAY"), &mut y), 0);
         m!(q, 3, (usize, usize), cb as *const () as usize, 7);

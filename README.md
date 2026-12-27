@@ -1,93 +1,134 @@
+<div align="center">
+
+<img src="empacotar/io.github.plnastalli.camada_android.svg" width="96" alt="">
+
 # camada-android
 
-Camada de compatibilidade em Rust que roda no Linux x86-64 o app **Android** oficial do Roblox, sem emulador, sem Android e sem Wine.
+**Runs the official Roblox Android app on x86-64 Linux. No emulator, no Android system, no Wine.**
 
-*Unofficial Rust compatibility layer that runs the official Roblox Android app natively on x86-64 Linux.*
+[![build](https://github.com/PLNastalli/camada-android/actions/workflows/compilar.yml/badge.svg)](https://github.com/PLNastalli/camada-android/actions/workflows/compilar.yml)
+[![release](https://img.shields.io/github/v/release/PLNastalli/camada-android)](https://github.com/PLNastalli/camada-android/releases/latest)
+[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-> **Projeto não oficial**, sem vínculo com a Roblox Corporation. Usar um cliente não oficial pode ter consequências para a sua conta: prefira testar com uma conta secundária.
+English · [Português](README.pt-BR.md)
 
-## Instalar
+</div>
 
-    curl -fsSLO https://raw.githubusercontent.com/PLNastalli/camada-android/main/instalar.sh
-    bash instalar.sh
+> [!WARNING]
+> Unofficial project, not affiliated with or endorsed by Roblox Corporation. Using an unofficial client may have consequences for your account, so try it with a secondary account first.
 
-Depois abra **Roblox (camada-android)** no menu de aplicativos. Na primeira vez ele baixa o Roblox (cerca de 240 MB) e abre a tela de login. Uma vez por dia, ao abrir, procura uma versão nova.
+Roblox ships an x86-64 build of its Android app. camada-android ("Android layer" in Portuguese) loads that library directly into a Linux process and provides the parts of Android it expects: the C library differences, the Java side, the window, graphics, sound and input. It is written in Rust with no third-party crates.
 
-Para remover: `bash instalar.sh --remover`.
+## Install
 
-Pacotes necessários (a maioria já vem nas distribuições com ambiente gráfico):
+```sh
+curl -fsSLO https://raw.githubusercontent.com/PLNastalli/camada-android/main/instalar.sh
+bash instalar.sh
+```
 
-| Distribuição | Comando |
+Then open **Roblox (camada-android)** from your application menu. The first launch downloads Roblox (about 240 MB).
+
+An AppImage and a Flatpak bundle are on the [releases page](https://github.com/PLNastalli/camada-android/releases/latest). The AppImage still uses your system's libraries.
+
+| Distribution | Packages |
 |---|---|
-| Ubuntu/Debian | `sudo apt install curl libwebkit2gtk-4.1-0 libpulse0 libxrandr2 libegl1 libgles2` |
-| Fedora | `sudo dnf install curl webkit2gtk4.1 pulseaudio-libs libXrandr libglvnd-egl libglvnd-gles` |
-| Arch | `sudo pacman -S curl webkit2gtk-4.1 libpulse libxrandr libglvnd` |
+| Ubuntu, Debian | `sudo apt install curl bubblewrap libwebkit2gtk-4.1-0 libpulse0 libxrandr2 libxi6 libegl1 libgles2 libvulkan1 libwayland-egl1 libwayland-cursor0` |
+| Fedora | `sudo dnf install curl bubblewrap webkit2gtk4.1 pulseaudio-libs libXrandr libXi libglvnd-egl libglvnd-gles vulkan-loader libwayland-egl libwayland-cursor` |
+| Arch | `sudo pacman -S curl bubblewrap webkit2gtk-4.1 libpulse libxrandr libxi libglvnd vulkan-icd-loader wayland` |
 
-Só foi testado no Ubuntu 26.04 com uma NVIDIA. No Wayland, usa o XWayland.
+You also need your graphics driver's Vulkan package. `camada-android --conferir` tells you what is missing.
 
-## De onde vem o Roblox
-
-Este repositório **não contém nenhum arquivo do Roblox**. A Roblox não oferece o APK para download direto, então ele vem do APKPure, um site de terceiros. Por isso o programa só instala o arquivo se a assinatura digital (APK v2) cobrir o APK inteiro e for do certificado da Roblox Corporation. Um APK modificado é recusado, e os arquivos são usados sem alteração.
-
-O APKPure costuma demorar um pouco para ter a versão mais nova em x86-64. Se você já tem o APK, instale dele:
-
-    camada-android --apk=Roblox.apkm
-    camada-android --apk=base.apk --apk=split_config.x86_64.apk
-
-## O que funciona
-
-Login (com captcha), entrar em jogos, gráficos pela placa de vídeo, mouse, teclado e som.
-
-## Limites
-
-- **Não contorna anti-cheat, Play Integrity nem atestado de aparelho**, e contribuições nesse sentido não serão aceitas. O aparelho se identifica como "Linux PC".
-- **60 FPS**, mesmo em monitores mais rápidos. A camada informa a taxa do monitor, desliga o vsync e pede 240 nas opções do Roblox; o limite que resta parece vir do próprio motor no Android.
-- **Não é um sandbox**: o código do Roblox roda com as permissões do seu usuário.
-- Uma versão nova do Roblox pode parar de funcionar até a camada ser atualizada.
-- Sem Vulkan, microfone, câmera, vídeo, controle nem compras.
-- Texto só com caracteres Latin-1, e o cursor fica sempre no fim.
-- A memória cresce em sessões longas, porque os objetos Java nunca são liberados.
-- Ainda não testados: a câmera com o mouse preso, o chat e o desempenho em sessões longas.
-
-## Seus dados
-
-Tudo fica em `~/.local/share/camada-android`: o Roblox em `roblox/` e a sua sessão em `dados/`. O arquivo `dados/cookies` dá acesso à sua conta: **não compartilhe a pasta `dados`**, nem ao relatar um problema.
-
-## Opções
-
-`camada-android --ajuda` lista todas. Variáveis úteis:
-
-| Variável | Efeito |
+| Command | Effect |
 |---|---|
-| `CAMADA_VSYNC=1` | liga o vsync |
-| `CAMADA_HZ=144` | informa outra taxa de monitor |
-| `CAMADA_MUDO=1` | sem som |
-| `CAMADA_LOG=1` | registro detalhado (pode conter dados pessoais) |
-| `CAMADA_SEM_ATUALIZAR=1` | não procura versão nova |
-| `CAMADA_DADOS=pasta` | outra pasta de dados |
+| `bash instalar.sh --links` | open `roblox://` links and the website's Play button here |
+| `bash instalar.sh --voltar` | go back to the previously installed camada-android |
+| `bash instalar.sh --remover` | uninstall, keeping Roblox and your session |
 
-## Compilar
+## Status
 
-Só precisa do Rust do [rustup](https://rustup.rs): não há dependências externas nem gcc.
-
-    ./compilar.sh          # compila
-    ./compilar.sh testar   # testes
-    ./rodar.sh             # abre
-    ./instalar.sh --compilar
-
-| Arquivo em `android/src` | O que faz |
+| | State |
 |---|---|
-| `pacote.rs` | baixa o APK, confere a assinatura e extrai |
-| `elf.rs` | mapeia a biblioteca, aplica relocações (inclusive APS2) e resolve símbolos |
-| `bionic.rs` | diferenças entre a libc do Android e a glibc |
-| `android.rs` | `ALooper`, `AAsset`, `AConfiguration`, `ANativeWindow` |
-| `janela.rs` | janela X11, teclado, mouse e caixa de texto |
-| `egl.rs` | liga o EGL/GLES do sistema à janela |
-| `jni.rs`, `java.rs` | JavaVM/JNIEnv e as classes Java que o motor usa |
-| `app.rs` | ordem de inicialização e laço principal |
-| `sles.rs` | `org/fmod/AudioDevice` e OpenSL ES sobre PulseAudio/PipeWire |
-| `web.rs` | sessão e janelas web (login e captcha), com WebKitGTK em outro processo |
+| Login (including captcha), joining games, sound, keyboard, mouse | Works in real use |
+| Vulkan, native Wayland, sandbox, web windows on Wayland | Works on the login screens; not yet tried in long game sessions |
+| Gamepads | Recognised, and events reach the engine (virtual Xbox pad); no physical pad tried |
+| Raw mouse input | Tested on X11 in a virtual display; not yet tried in a game |
+| `roblox://` links | Accepted by the engine; joining a game from a link not yet tried |
+| Microphone | Implemented, never tried in a voice chat |
+| Discord Rich Presence | Tested only against a simulated Discord |
+| Hardware | One PC: Ubuntu-based, KDE, NVIDIA RTX 5070 Ti. AMD and Intel are untested |
 
-## Licença
+CI also checks that the program finds its libraries on Ubuntu, Debian, Fedora and Arch. It doesn't run Roblox there.
 
-[MIT](LICENSE), só para o código deste repositório. Roblox é marca da Roblox Corporation.
+**Known limits**
+
+- The frame rate stays at 60 FPS. The remaining cap seems to come from the engine on Android.
+- No ARM64, HDR, camera, video or purchases. The refresh rate is read once, at startup, from one monitor.
+- The text cursor always stays at the end of the field.
+- A new Roblox version can break things until camada-android is updated.
+
+**Out of scope:** bypassing anti-cheat, Play Integrity or device attestation. The device identifies itself as "Linux PC", and contributions of that kind will not be accepted.
+
+## Where Roblox comes from
+
+This repository contains no Roblox files. Roblox doesn't offer the APK as a direct download, so it comes from APKPure, a third-party site. It is installed only if its APK v2 signature covers the whole file and was made with Roblox Corporation's certificate. A modified APK is rejected, and the files are used unchanged. To use an APK you already have:
+
+```sh
+camada-android --apk=base.apk --apk=split_config.x86_64.apk
+```
+
+New versions are checked once a day. The previous one is kept: if a new version fails to run for 30 seconds in two launches, the old one comes back. You can also go back with `--voltar-versao`.
+
+## Your data and the sandbox
+
+Everything is in `~/.local/share/camada-android`: Roblox in `roblox/`, your session in `dados/`. **Never share `dados/`**, because `dados/cookies` gives access to your account.
+
+Roblox runs under [bubblewrap](https://github.com/containers/bubblewrap): it can't see your home folder, other processes or D-Bus, and can only write to `dados/`. It can still use the network, the graphics card, sound, the microphone and input devices. On X11, any program can also watch the others' windows and keys; native Wayland avoids that. Check it with `--testar-sandbox`. Without bubblewrap it runs unprotected and says so.
+
+Crash reports stay on your computer, in `dados/falhas`, and nothing is sent. `--relatorio` prints the latest one, to paste into an issue.
+
+## Options
+
+`camada-android --ajuda` lists every option (in Portuguese). Environment variables:
+
+| Variable | Effect |
+|---|---|
+| `CAMADA_GRAFICOS=opengl` | use OpenGL ES instead of Vulkan |
+| `CAMADA_JANELA=x11` | use X11/XWayland instead of native Wayland |
+| `CAMADA_VSYNC=1` | turn vsync on |
+| `CAMADA_HZ=144` | report another refresh rate |
+| `CAMADA_MOUSE_BRUTO=0` | keep the system's mouse acceleration in the camera |
+| `CAMADA_MICROFONE=0` | the game only gets silence |
+| `CAMADA_MUDO=1` | no sound |
+| `CAMADA_DISCORD_ID=…` | show "playing" on Discord, using your own Discord application ID |
+| `CAMADA_SEM_ATUALIZAR=1` | don't check for new Roblox versions |
+| `CAMADA_DADOS=folder` | another data folder |
+| `CAMADA_LOG=1` | detailed log (may contain personal data) |
+
+## Build
+
+You only need Rust from [rustup](https://rustup.rs); no gcc.
+
+```sh
+./compilar.sh            # build
+./compilar.sh testar     # tests
+./rodar.sh               # run
+./instalar.sh --compilar # build and install
+```
+
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it works and [CONTRIBUTING.md](CONTRIBUTING.md) how to help. The code and its comments are in Portuguese.
+
+## Similar projects
+
+| Project | Approach |
+|---|---|
+| [Sober](https://sober.vinegarhq.org) | Android app on Linux; closed-source runtime, the most used option |
+| [Cordial](https://github.com/luohoa97/cordial) | Android app on Linux, open source (GPL-3.0), and much more mature than this one |
+| [Mocktail](https://github.com/komaruworld/mocktail) | Android app on Linux, open source (Apache-2.0) |
+| [Vinegar](https://github.com/vinegarhq/vinegar) | Roblox Studio through Wine |
+| [Waydroid](https://waydro.id) | a whole Android system in a container |
+
+If you just want to play, try Sober or Cordial first. There are no published benchmarks against them yet. `./medir.sh` measures the CPU, memory and video memory of whichever clients you have open.
+
+## License
+
+[MIT](LICENSE), for the code in this repository only. Roblox is a trademark of Roblox Corporation.

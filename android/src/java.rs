@@ -7,26 +7,26 @@ pub fn versao() -> &'static str { VERSAO.get().map_or("2.750.2046", |v| v) }
 pub struct Dirs { pub data: String, pub files: String, pub cache: String, pub ext: String, pub assets: String }
 pub static DIRS: OnceLock<Dirs> = OnceLock::new();
 /// Pedidos do motor para a thread principal.
-#[derive(Debug)] pub enum Pedido { Iniciar, Teclado(i64, String, bool, crate::janela::Caixa), SemTeclado, Web(String, String), WebMuda(Option<String>, Option<String>, Option<bool>), WebJs(String), WebFim, WebSaiu(u32), Sessao, Reiniciar, Fechar }
+#[derive(Debug)] pub enum Pedido { Iniciar, Teclado(i64, String, bool, crate::janela::Caixa), SemTeclado, Web(String, String), WebMuda(Option<String>, Option<String>, Option<bool>), WebJs(String), WebFim, WebSaiu(u32), Sessao, Reiniciar, Fechar, Link(String), Permissao(&'static str, Vec<String>) }
 pub static FILA: Mutex<Option<mpsc::Sender<Pedido>>> = Mutex::new(None);
 pub fn pede(p: Pedido) { if let Some(f) = &*FILA.lock().unwrap() { let _ = f.send(p); } }
 static UNK: Mutex<Option<std::collections::BTreeSet<String>>> = Mutex::new(None);
 static STATICS: OnceLock<usize> = OnceLock::new();
 
-pub fn activity() -> usize { static A: OnceLock<usize> = OnceLock::new(); *A.get_or_init(|| new("com/roblox/client/startup/MainGameActivity", K::Obj)) }
-pub fn surface() -> usize { static A: OnceLock<usize> = OnceLock::new(); *A.get_or_init(|| new("android/view/Surface", K::Obj)) }
-pub fn assets() -> usize { static A: OnceLock<usize> = OnceLock::new(); *A.get_or_init(|| new("android/content/res/AssetManager", K::Obj)) }
-fn helper() -> usize { static A: OnceLock<usize> = OnceLock::new(); *A.get_or_init(|| new("com/roblox/client/startup/NativeHelper", K::Obj)) }
+pub fn activity() -> usize { static A: OnceLock<usize> = OnceLock::new(); *A.get_or_init(|| fixo(new("com/roblox/client/startup/MainGameActivity", K::Obj))) }
+pub fn surface() -> usize { static A: OnceLock<usize> = OnceLock::new(); *A.get_or_init(|| fixo(new("android/view/Surface", K::Obj))) }
+pub fn assets() -> usize { static A: OnceLock<usize> = OnceLock::new(); *A.get_or_init(|| fixo(new("android/content/res/AssetManager", K::Obj))) }
+fn helper() -> usize { static A: OnceLock<usize> = OnceLock::new(); *A.get_or_init(|| fixo(new("com/roblox/client/startup/NativeHelper", K::Obj))) }
 fn st(t: &str) -> V { V::L(s(t)) }
 fn mem_mb() -> i64 { std::fs::read_to_string("/proc/meminfo").ok().and_then(|t| t.split_whitespace().nth(1)?.parse::<i64>().ok()).unwrap_or(4 << 20) / 1024 }
 /// O aparelho é descrito como o que é: um PC com Linux, não um celular.
 pub fn device() -> usize {
     static D: OnceLock<usize> = OnceLock::new();
     *D.get_or_init(|| { let (w, h) = android::size();
-        with("com/roblox/engine/jni/model/DeviceParams", &[("osVersion", st("34")), ("deviceName", st("Linux PC")), ("appVersion", st(versao())), ("country", st(&android::locale().1)), ("manufacturer", st("camada-android")),
+        fixo(with("com/roblox/engine/jni/model/DeviceParams", &[("osVersion", st("34")), ("deviceName", st("Linux PC")), ("appVersion", st(versao())), ("country", st(&android::locale().1)), ("manufacturer", st("camada-android")),
             ("deviceTotalMemoryMB", V::I(mem_mb())), ("displayResolution", st(&format!("{w}x{h}"))), ("displayPhysicalWidthPixels", V::I(w as i64)), ("displayPhysicalHeightPixels", V::I(h as i64)), ("networkType", st("WiFi")),
             ("lowMemoryKillerBackgroundAppThreshold", V::I(0)), ("lowMemoryKillerForegroundAppThreshold", V::I(0)), ("memoryClass", V::I(512)), ("largeMemoryClass", V::I(1024)), ("isLowRamDevice", V::I(0)), ("isChrome", V::I(0)),
-            ("appBuildVariant", st("googleProdRelease")), ("cpu64Bit", V::I(1)), ("deviceSku", st("")), ("socModel", st("")), ("testDeviceName", st(""))]) })
+            ("appBuildVariant", st("googleProdRelease")), ("cpu64Bit", V::I(1)), ("deviceSku", st("")), ("socModel", st("")), ("testDeviceName", st(""))])) })
 }
 pub fn agent() -> String { let ((w, h), v) = (android::size(), versao()); format!("Mozilla/5.0 ({}MB; {w}x{h}; {w}x{h}; {w}x{h}; camada-android Linux PC; 14) AppleWebKit/537.36 (KHTML, like Gecko)  ROBLOX Android App {v} Tablet Hybrid()  GooglePlayStore RobloxApp/{v} (GlobalDist; GooglePlayStore)", mem_mb()) }
 pub fn init_params() -> usize {
@@ -47,10 +47,10 @@ pub fn construct(c: &str, m: &M, a: &[V]) -> usize {
     if crate::verbose() { eprintln!("[java] new {c}{} ({})", m.sig, a.iter().map(|v| show(*v)).collect::<Vec<_>>().join(", ")); }
     if c == "java/lang/String" { if let (Some(o), "([BLjava/lang/String;)V" | "([B)V") = (a.first().and_then(|v| obj(v.l())), m.sig.as_str()) { if let K::Prim(b, _) = &*o.k.lock().unwrap() { return s(&String::from_utf8_lossy(b)) } } }
     let o = alloc(c); let ob = obj(o).unwrap();
-    if let ("java/lang/Integer" | "java/lang/Long" | "java/lang/Double" | "java/lang/Float" | "java/lang/Boolean", Some(v)) = (c, a.first()) { ob.f.lock().unwrap().insert("value".into(), *v); }
-    let mut f = ob.f.lock().unwrap(); for (i, v) in a.iter().enumerate() { f.insert(format!("arg{i}"), *v); }
-    if c.ends_with("model/NativeTextBoxInfo") { for (n, v) in ["x", "y", "width", "height", "fontSize"].iter().zip(a) { f.insert(n.to_string(), *v); } }
-    drop(f); o
+    if let ("java/lang/Integer" | "java/lang/Long" | "java/lang/Double" | "java/lang/Float" | "java/lang/Boolean", Some(v)) = (c, a.first()) { poe(ob, "value", *v); }
+    for (i, v) in a.iter().enumerate() { poe(ob, &format!("arg{i}"), *v) }
+    if c.ends_with("model/NativeTextBoxInfo") { for (n, v) in ["x", "y", "width", "height", "fontSize"].iter().zip(a) { poe(ob, n, *v) } }
+    o
 }
 pub fn field(o: usize, m: &M) -> Option<V> {
     let k = (m.class.as_str(), m.name.as_str());
@@ -70,14 +70,14 @@ pub fn call(o: usize, m: &M, a: &[V]) -> Option<V> {
     if r.is_none() { desconhecido(&format!("{}.{}{}", m.class, m.name, m.sig)); if m.sig.ends_with(")Ljava/lang/String;") { return Some(st("")) }
         // objeto sem resposta própria: devolve um objeto vazio daquela classe (sempre o mesmo por método)
         if let Some(c) = m.sig.rsplit_once(")L").map(|x| x.1.trim_end_matches(';')) { static G: Mutex<Option<std::collections::HashMap<String, usize>>> = Mutex::new(None);
-            return Some(V::L(*G.lock().unwrap().get_or_insert_default().entry(format!("{}.{}{}", m.class, m.name, m.sig)).or_insert_with(|| alloc(if c == "java/util/List" { "java/util/ArrayList" } else if c == "java/util/Map" { "java/util/HashMap" } else { c })))) } }
+            return Some(V::L(*G.lock().unwrap().get_or_insert_default().entry(format!("{}.{}{}", m.class, m.name, m.sig)).or_insert_with(|| fixo(alloc(if c == "java/util/List" { "java/util/ArrayList" } else if c == "java/util/Map" { "java/util/HashMap" } else { c }))))) } }
     r
 }
 fn call2(o: usize, m: &M, a: &[V]) -> Option<V> {
     let ok = Some(V::I(0)); let nil = Some(V::L(0));
     let arg = |i: usize| a.get(i).copied().unwrap_or(V::L(0)); let t = |i: usize| text(arg(i).l()).unwrap_or_default();
     let d = DIRS.get();
-    if cname(o).starts_with("camada/Web") && m.name == "run" { return crate::web::mensagem(&cname(o), arg(0).l()).map(|t| if m.ret == b'V' { V::I(0) } else { st(&t) }) }
+    if cname(o).starts_with("camada/") && m.name == "run" { return crate::web::mensagem(&cname(o), arg(0).l()).map(|t| if m.ret == b'V' { V::I(0) } else { st(&t) }) }
     if m.name == "onSetCookie" { crate::web::cookies(arg(0).l(), arg(1).l()); return ok }
     // objetos genéricos: getters de AutoValue leem o campo de mesmo nome
     if a.is_empty() && !m.st { if let Some(v) = obj(o).and_then(|x| x.f.lock().unwrap().get(&m.name).copied()) { return Some(v) } }
@@ -134,13 +134,13 @@ fn call2(o: usize, m: &M, a: &[V]) -> Option<V> {
     if let Some(x) = obj(o) { let mut k = x.k.lock().unwrap(); match (&mut *k, m.name.as_str()) {
         (K::Arr(v), "size") => return Some(V::I(v.len() as i64)), (K::Arr(v), "isEmpty") => return Some(V::I(v.is_empty() as i64)),
         (K::Arr(v), "get") => return Some(V::L(v.get(arg(0).i() as usize).copied().unwrap_or(0))),
-        (K::Arr(v), "add") => { v.push(arg(0).l()); return Some(V::I(1)) }
+        (K::Arr(v), "add") => { segura(arg(0).l()); v.push(arg(0).l()); return Some(V::I(1)) }
         (K::Arr(v), "toArray") => return Some(V::L(new("[Ljava/lang/Object;", K::Arr(v.clone())))),
         (K::Arr(v), "iterator") => { let l = v.clone(); return Some(V::L({ let i = new("java/util/Iterator", K::Arr(l)); obj(i)?.f.lock().unwrap().insert("#".into(), V::I(0)); i })) }
         (K::Arr(v), "hasNext") => return Some(V::I((x.f.lock().unwrap().get("#")?.i() < v.len() as i64) as i64)),
         (K::Arr(v), "next") => { let mut f = x.f.lock().unwrap(); let i = f.get("#")?.i(); f.insert("#".into(), V::I(i + 1)); return Some(V::L(v.get(i as usize).copied().unwrap_or(0))) }
         (K::Map(v), "size") => return Some(V::I(v.len() as i64)),
-        (K::Map(v), "put") => { let kt = text(arg(0).l()); if let Some(e) = v.iter_mut().find(|e| e.0 == arg(0).l() || (kt.is_some() && text(e.0) == kt)) { let old = e.1; e.1 = arg(1).l(); return Some(V::L(old)) } v.push((arg(0).l(), arg(1).l())); return nil }
+        (K::Map(v), "put") => { let kt = text(arg(0).l()); if let Some(e) = v.iter_mut().find(|e| e.0 == arg(0).l() || (kt.is_some() && text(e.0) == kt)) { let old = e.1; segura(arg(1).l()); e.1 = arg(1).l(); solta(old); return Some(V::L(old)) } segura(arg(0).l()); segura(arg(1).l()); v.push((arg(0).l(), arg(1).l())); return nil }
         (K::Map(v), "get") => { let kt = text(arg(0).l()); return Some(V::L(v.iter().find(|e| e.0 == arg(0).l() || (kt.is_some() && text(e.0) == kt)).map(|e| e.1).unwrap_or(0))) }
         (K::Map(v), "entrySet") => return Some(V::L(new("java/util/HashSet", K::Arr(v.iter().map(|(a, b)| with("java/util/Map$Entry", &[("getKey", V::L(*a)), ("getValue", V::L(*b))])).collect())))),
         (K::Map(v), "keySet") => return Some(V::L(new("java/util/HashSet", K::Arr(v.iter().map(|e| e.0).collect())))),
@@ -153,7 +153,7 @@ fn gl_java(n: &str, a: &[V], t: &dyn Fn(usize) -> String) -> Option<V> {
     let ok = Some(V::I(0));
     match n {
         "getDeviceStaticParams" => Some(V::L(device())),
-        "getImplementation" => Some(V::L(*STATICS.get_or_init(|| new("com/roblox/engine/jni/EngineJavaCallback2", K::Obj)))),
+        "getImplementation" => Some(V::L(*STATICS.get_or_init(|| fixo(new("com/roblox/engine/jni/EngineJavaCallback2", K::Obj))))),
         "showKeyboard" => { pede(teclado(a)); ok } "hideKeyboard" => { pede(Pedido::SemTeclado); ok }
         "openNativeOverlay" => { pede(Pedido::Web(t(1), t(0))); ok }
         "exitGameWithError" => { eprintln!("[motor] saiu do jogo com erro {}", a.first()?.i()); ok }
@@ -178,6 +178,8 @@ fn helper_call(n: &str, a: &[V], t: &dyn Fn(usize) -> String) -> Option<V> {
         "gameActivity_getShellFlagKeys" => return Some(V::L(new("[Ljava/lang/String;", K::Arr(vec![])))),
         "gameActivity_showKeyboard" => pede(teclado(a)), "gameActivity_onLuaTextBoxChanged" => return ok, "gameActivity_onDidLogInReceived" | "gameActivity_onDidSignUp" => { crate::web::entrou(&t(0)); pede(Pedido::Sessao); return ok } "gameActivity_onDidLogOutReceived" => { crate::web::saiu(); return ok } "gameActivity_hideKeyboard" => pede(Pedido::SemTeclado),
         "gameActivity_onRestartLuaApp" => pede(Pedido::Reiniciar),
+        // telas de verdade; antes delas (roteador de conta, abertura) um link se perderia
+        "gameActivity_onAppReady" => if !matches!(crate::jni::text(a.first().map_or(0, |v| v.l())).as_deref(), None | Some("PlatformAccountRouter" | "Startup")) { crate::app::PRONTO.store(true, std::sync::atomic::Ordering::SeqCst) },
         _ if n.starts_with("gameActivity_") => {} _ => return None }
     eprintln!("[motor] {} {}", &n[13..], a.iter().map(|v| show(*v)).collect::<Vec<_>>().join(", ")); let _ = t; let _ = jni::class; ok
 }

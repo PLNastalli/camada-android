@@ -1,0 +1,42 @@
+# camada-android
+
+[English](README.md) · Português
+
+Roda no Linux x86-64 o app **Android** oficial do Roblox, sem emulador, sem Android e sem Wine.
+
+> **Projeto não oficial**, sem vínculo com a Roblox Corporation. Usar um cliente não oficial pode ter consequências para a sua conta: prefira testar com uma conta secundária.
+
+## Instalar
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/PLNastalli/camada-android/main/instalar.sh
+bash instalar.sh
+```
+
+Depois abra **Roblox (camada-android)** no menu de aplicativos. Na primeira vez ele baixa o Roblox (cerca de 240 MB). Também há AppImage e Flatpak na [página de versões](https://github.com/PLNastalli/camada-android/releases/latest).
+
+Os pacotes de cada distribuição estão no [README em inglês](README.md#install). `camada-android --conferir` mostra o que falta.
+
+| Comando | Efeito |
+|---|---|
+| `bash instalar.sh --links` | os links `roblox://` e o botão Jogar do site abrem aqui |
+| `bash instalar.sh --voltar` | volta para o camada-android instalado antes |
+| `bash instalar.sh --remover` | desinstala, mantendo o Roblox e a sua sessão |
+
+## Situação
+
+- **Funciona em uso real:** login com captcha, entrar em jogos, som, teclado e mouse.
+- **Funciona nas telas de login, falta testar em partidas longas:** Vulkan, Wayland nativo e isolamento.
+- **Testado só de forma simulada:** controle, mouse bruto, links `roblox://` e presença no Discord.
+- **Nunca testado de verdade:** microfone, placas AMD e Intel.
+- **Não tem:** ARM64, HDR, câmera, vídeo e compras. O limite continua em 60 FPS.
+
+Não contorna anti-cheat, Play Integrity nem atestado de aparelho, e contribuições nesse sentido não serão aceitas.
+
+## Seus dados
+
+Tudo fica em `~/.local/share/camada-android`. **Não compartilhe a pasta `dados`**: o arquivo `cookies` dá acesso à sua conta.
+
+O Roblox roda isolado pelo bubblewrap e não enxerga a sua pasta pessoal, os outros programas nem o D-Bus. Os relatórios de falha ficam só no seu computador; `camada-android --relatorio` mostra o último.
+
+As opções, os detalhes e os projetos parecidos estão no [README em inglês](README.md).

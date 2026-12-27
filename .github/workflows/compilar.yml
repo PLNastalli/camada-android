@@ -5,24 +5,66 @@ on:
 permissions: { contents: read }
 jobs:
   compilar:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-22.04 # glibc antiga: o programa roda em distribuições de 2022 em diante
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 libxi6 bubblewrap
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: for f in *.sh empacotar/*.sh; do bash -n "$f"; done
       - run: ./compilar.sh testar
+      - name: mouse bruto numa tela virtual
+        run: env -u WAYLAND_DISPLAY CAMADA_TESTE_TELA=1 xvfb-run -a ./compilar.sh testar mouse_bruto
       - run: ./compilar.sh
-      - run: |
-          mkdir saida && cp android/target/x86_64-unknown-linux-gnu/release/camada-android saida/
-          cd saida && sha256sum camada-android > SHA256SUMS && cat SHA256SUMS
+      - name: isolamento
+        run: |
+          mkdir -p "$RUNNER_TEMP/vazio" ~/.ssh ~/Downloads
+          CAMADA_ASSETS="$RUNNER_TEMP/vazio" CAMADA_DADOS="$RUNNER_TEMP/dados" android/target/x86_64-unknown-linux-gnu/release/camada-android --testar-sandbox "$PWD/README.md"
+      - run: mkdir saida && cp android/target/x86_64-unknown-linux-gnu/release/camada-android saida/
+      - name: AppImage
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/ait" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/ait"; export APPIMAGE_EXTRACT_AND_RUN=1
+          APPIMAGETOOL="$RUNNER_TEMP/ait" empacotar/appimage.sh saida
+          saida/camada-android-x86_64.AppImage --ajuda
       - uses: actions/upload-artifact@v4
         with: { name: camada-android, path: saida }
+  distribuicoes: # confere os pacotes que o README manda instalar
+    needs: compilar
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { imagem: "ubuntu:24.04", instalar: "apt-get update && apt-get install -y --no-install-recommends curl bubblewrap libwebkit2gtk-4.1-0 libpulse0 libxrandr2 libxi6 libegl1 libgles2 libvulkan1 libwayland-egl1 libwayland-cursor0" }
+          - { imagem: "debian:13", instalar: "apt-get update && apt-get install -y --no-install-recommends curl bubblewrap libwebkit2gtk-4.1-0 libpulse0 libxrandr2 libxi6 libegl1 libgles2 libvulkan1 libwayland-egl1 libwayland-cursor0" }
+          - { imagem: "fedora:latest", instalar: "dnf install -y curl bubblewrap webkit2gtk4.1 pulseaudio-libs libXrandr libXi libglvnd-egl libglvnd-gles vulkan-loader libwayland-egl libwayland-cursor" }
+          - { imagem: "archlinux:latest", instalar: "pacman -Syu --noconfirm curl bubblewrap webkit2gtk-4.1 libpulse libxrandr libxi libglvnd vulkan-icd-loader wayland" }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: camada-android, path: saida }
+      - run: chmod +x saida/camada-android && docker run --rm -v "$PWD/saida:/s:ro" ${{ matrix.imagem }} sh -c '(${{ matrix.instalar }}) >/tmp/log 2>&1 || { tail -20 /tmp/log; exit 1; }; /s/camada-android --conferir | tee /tmp/r; ! grep -q "aviso\|FALTA" /tmp/r'
+  flatpak:
+    needs: compilar
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: camada-android, path: bin }
+      - run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends flatpak
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.gnome.Platform//50
+          mkdir saida && BIN="$PWD/bin/camada-android" empacotar/flatpak.sh saida
+      - uses: actions/upload-artifact@v4
+        with: { name: flatpak, path: saida }
   publicar:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: compilar
+    needs: [compilar, distribuicoes, flatpak]
     runs-on: ubuntu-22.04
     permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@v4
-        with: { name: camada-android, path: saida }
+        with: { path: saida, merge-multiple: true }
+      - run: cd saida && sha256sum camada-android camada-android-x86_64.AppImage camada-android.flatpak > SHA256SUMS && cat SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" saida/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
         env: { GH_TOKEN: "${{ github.token }}" }

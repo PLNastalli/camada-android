@@ -21,6 +21,8 @@ fn soltar_fps(files: &str) {
     if n != t { let tmp = format!("{p}.novo"); if std::fs::write(&tmp, n).and_then(|_| std::fs::rename(&tmp, &p)).is_ok() { println!("[5] limite de FPS do Roblox: 240") } }
 }
 const GL: &str = "com/roblox/engine/jni/NativeGLInterface";
+/// A tela inicial do app terminou de abrir.
+pub static PRONTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const IN: &str = "com/roblox/engine/jni/NativeInputInterface";
 
 // ---- chamadas usadas pelo módulo web
@@ -28,20 +30,34 @@ const WV: &str = "com/roblox/protocols/webview/WebViewProtocol";
 pub unsafe fn wv(m: &str) -> String { n!(&format!("{WV}.{m}"), class(WV); ; R).and_then(text).unwrap_or_default() }
 pub unsafe fn cookies_get(d: &str) -> String { n!(&format!("{NS}.nativeGetCookiesInNetscapeFormat"), class(NS); s(d) => R; R).and_then(text).unwrap_or_default() }
 pub unsafe fn cookies_set(d: &str, c: &str) { n!(&format!("{NS}.nativeSetMultipleCookies"), class(NS); s(d) => R, s(c) => R; ()); }
-pub mod bus { use super::*; const MB: &str = "com/roblox/universalapp/messagebus/MessageBus"; fn mb() -> R { static M: std::sync::OnceLock<R> = std::sync::OnceLock::new(); *M.get_or_init(|| new(MB, K::Obj)) }
+pub mod bus { use super::*; const MB: &str = "com/roblox/universalapp/messagebus/MessageBus"; fn mb() -> R { static M: std::sync::OnceLock<R> = std::sync::OnceLock::new(); *M.get_or_init(|| fixo(new(MB, K::Obj))) }
     unsafe fn id(p: &str, m: &str) -> R { n!(&format!("{MB}.getMessageId"), class(MB); s(p) => R, s(m) => R; R).unwrap_or(0) }
     pub unsafe fn assinar(p: &str, m: &str, cb: R) { n!(&format!("{MB}.doSubscribeRaw"), mb(); id(p, m) => R, cb => R, 0 => u8; R); }
     pub unsafe fn responder(p: &str, m: &str, cb: R) { n!(&format!("{MB}.setRequestHandlerRaw"), mb(); s(p) => R, s(m) => R, cb => R; ()); }
+    /// Pedidos com resposta assíncrona de um protocolo.
+    pub unsafe fn pedidos(p: &str, m: &str, cb: R) { n!(&format!("{MB}.doSubscribeProtocolMethodRequestRaw"), mb(); s(p) => R, s(m) => R, cb => R, 0 => u8; R); }
+    pub unsafe fn resposta(p: &str, m: &str, j: &str) { n!(&format!("{MB}.publishProtocolMethodResponseRaw"), mb(); s(p) => R, s(m) => R, s(j) => R, 0 => c_int, s("{}") => R; ()); }
+    pub unsafe fn publicar_id(i: &str, j: &str) { n!(&format!("{MB}.publishRaw"), mb(); s(i) => R, s(j) => R; ()); }
     pub unsafe fn publicar(p: &str, m: &str, j: &str) { n!(&format!("{MB}.publishRaw"), mb(); id(p, m) => R, s(j) => R; ()); }
     pub unsafe fn pronto() { n!(&format!("{WV}.initializeAndroidWebViewProtocol"), class(WV); ; ());
         let c = "com/roblox/universalapp/cookie/JNICookieProtocol"; n!(&format!("{c}.updateOnSetCookieHandler"), new(c, K::Obj); new("com/roblox/universalapp/cookie/CookieProtocol$OnSetCookieHandlerImpl", K::Obj) => R; ()); } }
 
 pub unsafe fn onload() -> c_int { let f: unsafe extern "C" fn(P, P) -> c_int = std::mem::transmute(elf::LIB.get().unwrap().sym("JNI_OnLoad").unwrap()); f(jni::vm(), std::ptr::null_mut()) }
 
-pub unsafe fn rodar(segundos: Option<u64>) {
+/// Entrega um link ao motor como o app faz (LinkingProtocol.detectURL).
+unsafe fn abrir_link(u: &str) { const L: &str = "com/roblox/universalapp/linking/JNILinkingProtocol"; let g = |m: &str| n!(&format!("{L}.{m}"), class(L); ; R).and_then(text).unwrap_or_default();
+    let (id, k) = (g("getDetectURLId"), g("getUrlKey")); if id.is_empty() || k.is_empty() { return } println!("[links] entregue ao motor"); bus::publicar_id(&id, &format!("{{\"{k}\":\"{}\"}}", u.replace('\\', "\\\\").replace('"', "\\\""))) }
+unsafe fn controle(c: crate::controle::C) { use crate::controle::C::*; match c {
+    Entrou { id, tipo, nome, teclas, eixos } => { println!("[controle] {nome}"); n!(&format!("{IN}.nativeGamepadConnectEventWithGamepadType"), class(IN); id => c_int, tipo => c_int; ());
+        for k in teclas { n!(&format!("{IN}.nativeSetGamepadSupportedKeyWithGamepadType"), class(IN); id => c_int, k => c_int, 1 => u8, tipo => c_int; ()); }
+        for x in eixos { for l in if matches!(x, 15 | 16) { &[-1, 1][..] } else { &[-1][..] } { n!(&format!("{IN}.nativeSetGamepadSupportedMotionWithGamepadType"), class(IN); id => c_int, x => c_int, *l => c_int, 1 => u8, tipo => c_int; ()); } } }
+    Saiu(id) => { println!("[controle] desconectado"); n!(&format!("{IN}.nativeGamepadDisconnectEvent"), class(IN); id => c_int; ()); }
+    Botao(id, k, d) => { n!(&format!("{IN}.nativeGamepadButtonEvent"), class(IN); id => c_int, k => c_int, d as c_int => c_int; ()); }
+    Eixo(id, x, a, b, c) => { n!(&format!("{IN}.nativeGamepadAxisEvent"), class(IN); id => c_int, x => c_int, a => f32, b => f32, c => f32; ()); } } }
+pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
     let act = activity(); let d = DIRS.get().unwrap(); let am = assets();
     let (tx, rx) = mpsc::channel(); *FILA.lock().unwrap() = Some(tx);
-    android::prepare(0);
+    android::prepare(0); android::vigiar(janela::fd());
     // RobloxApplication.onCreate
     n!("com/roblox/client/JNIAAssetManagerSetup.initNative", 0; am => R; ());
     n!("com/roblox/client/LocalStorageManager.initStorageManagerNativeV3", 0; am => R, s(&d.files) => R, s(&d.cache) => R; ());
@@ -82,7 +98,8 @@ pub unsafe fn rodar(segundos: Option<u64>) {
     let f = |m: &str| nat(m).unwrap_or(0);
     let key = f(&format!("{GL}.nativePassKeyEvent")); let mv = f(&format!("{IN}.nativePassMouseMove")); let bt = f(&format!("{IN}.nativePassMouseButton")); let wh = f(&format!("{IN}.nativePassMouseWheel")); let lk = f(&format!("{IN}.nativeGetMainWindowIsMouseLockedCenter"));
     let (e, cg, ci) = (jni::env(), class(GL), class(IN)); let mut pronto = false;
-    let mut marca = (0u64, t0); loop {
+    let mut controles = crate::controle::Controles::default(); let mut foco = true; let mut boa = false;
+    let mut marca = (0u64, t0); loop { let _quadro = jni::Quadro::novo();
         if segundos.is_some_and(|s| t0.elapsed().as_secs() + 4 >= s) && marca.0 == 0 { marca = (crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst), std::time::Instant::now()) }
         // FPS real a cada 5 s em dados/fps.log (recomeça a cada execução, no máximo 2 h)
         if medida.0.elapsed().as_secs() >= 5 && medida.2 < 1440 { use std::io::Write; let q = crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst); let p = format!("{}/fps.log", d.data);
@@ -100,9 +117,14 @@ pub unsafe fn rodar(segundos: Option<u64>) {
             Pedido::Web(u, t) => web::abrir(&u, &t), Pedido::WebMuda(u, t, v) => web::mudar(u, t, v), Pedido::WebFim => web::fechar(), Pedido::Sessao => web::salvar(),
             Pedido::WebJs(t) => { n!(&format!("{WV}.signalJavascriptCallback"), class(WV); s(&t) => R; ()); }
             Pedido::WebSaiu(id) => if web::saiu_janela(id) { eprintln!("[web] janela fechada pelo usuário"); bus::publicar(&wv("getProtocolName"), &wv("getHandleWindowCloseId"), "{}") },
+            Pedido::Link(u) => { link = Some(u); janela::chamar() } Pedido::Permissao(m, p) => { println!("[permissões] {m} {p:?}"); bus::resposta("PermissionsProtocol", m, &web::permissao(m, &p)) }
             Pedido::Fechar => { web::fechar(); web::salvar(); return } Pedido::Reiniciar => {} } }
         // só encaminha entrada depois que o motor desenhou algo
-        if !pronto { pronto = crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) > 0; }
+        if !pronto { pronto = crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) > 0; if pronto { janela::mostrar_cursor(false) } }
+        if link.is_some() && PRONTO.load(std::sync::atomic::Ordering::SeqCst) { abrir_link(&link.take().unwrap()) }
+        if pronto { for c in controles.ler(foco) { controle(c) } }
+        // 30 s desenhando: a versão do Roblox serve (a volta automática de versão usa isto)
+        if !boa && t0.elapsed().as_secs() >= 30 && crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) > 100 { boa = true; let _ = std::fs::write(format!("{}/versao-boa", d.data), versao()); }
         let trava = pronto && lk != 0 && { let f: unsafe extern "C" fn(P, R) -> u8 = std::mem::transmute(lk); f(e, ci) != 0 };
         if trava != preso { preso = trava; janela::prender(trava); if trava { janela::centro() } }
         // arrastar a borda gera muitos tamanhos: espera parar. O motor só refaz o quadro principal quando recebe a superfície de novo, como numa rotação de tela
@@ -116,11 +138,13 @@ pub unsafe fn rodar(segundos: Option<u64>) {
             match ev {
                 Ev::Close => { n!(&ga("onPauseNative"), act; h => i64; ()); web::fechar(); web::salvar(); println!("[7] janela fechada"); return }
                 Ev::Size(..) => mudou = Some(std::time::Instant::now()),
-                Ev::Focus(on) => { n!(&ga("onWindowFocusChangedNative"), act; h => i64, on as u8 => u8; ()); }
+                Ev::Focus(on) => { foco = on; n!(&ga("onWindowFocusChangedNative"), act; h => i64, on as u8 => u8; ()); }
                 _ if !pronto => {}
                 Ev::Move(x, y) => { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); let (x, y) = (x as f32, y as f32);
-                    if preso { let (w, h) = android::size(); let (cx, cy) = ((w / 2) as f32, (h / 2) as f32); if (x, y) != (cx, cy) { f(e, ci, cx, cy, x - cx, y - cy); janela::centro(); } (mx, my) = (cx, cy) }
+                    if preso { let (w, h) = android::size(); let (cx, cy) = ((w / 2) as f32, (h / 2) as f32); if (x, y) != (cx, cy) { if !janela::bruto() { f(e, ci, cx, cy, x - cx, y - cy) } janela::centro(); } (mx, my) = (cx, cy) }
                     else { f(e, ci, x, y, x - mx, y - my); (mx, my) = (x, y) } }
+                // ponteiro preso: só o deslocamento (Wayland ou mouse bruto no X11)
+                Ev::Rel(dx, dy) => if preso { let f: unsafe extern "C" fn(P, R, f32, f32, f32, f32) = std::mem::transmute(mv); let (w, h) = android::size(); (mx, my) = ((w / 2) as f32, (h / 2) as f32); f(e, ci, mx, my, dx, dy) },
                 Ev::Button { down, b, x, y } => match b {
                     4 | 5 => if down { let f: unsafe extern "C" fn(P, R, f32, f32, f32) = std::mem::transmute(wh); f(e, ci, x as f32, y as f32, if b == 4 { 1.0 } else { -1.0 }) },
                     1..=3 => { // Android: 1 = esquerdo, 2 = direito, 4 = meio; o app passa (botão - 1)

@@ -1,0 +1,73 @@
+//! Ponte Vulkan: o motor fala com o libvulkan do sistema; só o que envolve a janela do Android é traduzido.
+use crate::{c::*, egl::QUADROS, janela};
+use std::sync::{atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst}, OnceLock};
+type U = u32;
+const ANDROID: &str = "VK_KHR_android_surface";
+fn lib() -> Option<usize> { static L: OnceLock<usize> = OnceLock::new(); let l = *L.get_or_init(|| unsafe { dlopen(c"libvulkan.so.1".as_ptr(), 2) as usize }); (l != 0).then_some(l) }
+/// CAMADA_GRAFICOS=opengl faz o motor usar o OpenGL ES.
+pub fn ativo() -> bool { !std::env::var("CAMADA_GRAFICOS").is_ok_and(|v| v.eq_ignore_ascii_case("opengl")) && lib().is_some() }
+unsafe fn real(n: &std::ffi::CStr) -> usize { lib().map_or(0, |l| dlsym(l as P, n.as_ptr()) as usize) }
+macro_rules! f { ($n:literal, ($($a:ty),*) -> $r:ty) => {{ static P: OnceLock<usize> = OnceLock::new(); std::mem::transmute::<usize, unsafe extern "C" fn($($a),*) -> $r>(*P.get_or_init(|| real($n))) }} }
+fn extensao() -> &'static std::ffi::CStr { if janela::wayland().is_some() { c"VK_KHR_wayland_surface" } else { c"VK_KHR_xlib_surface" } }
+/// Placa e superfície da última consulta: servem para saber o que a tela aceita ao criar a swapchain.
+static PLACA: AtomicUsize = AtomicUsize::new(0);
+static GIPA_DEV: AtomicUsize = AtomicUsize::new(0);
+
+/// VkExtensionProperties: nome[256] + versão. A extensão de janela do Linux aparece com o nome da do Android.
+unsafe extern "C" fn ext_inst(camada: S, n: *mut U, o: *mut [u8; 260]) -> c_int {
+    let r = f!(c"vkEnumerateInstanceExtensionProperties", (S, *mut U, *mut [u8; 260]) -> c_int)(camada, n, o);
+    if !o.is_null() && r >= 0 { for e in std::slice::from_raw_parts_mut(o, *n as usize) { if txt(e.as_ptr() as S).as_str() == extensao().to_str().unwrap() { e[..256].fill(0); e[..ANDROID.len()].copy_from_slice(ANDROID.as_bytes()) } } } r
+}
+#[repr(C)] #[derive(Clone, Copy)] struct Inst { t: U, next: P, flags: U, app: P, nl: U, l: *const S, ne: U, e: *const S }
+unsafe extern "C" fn criar_inst(c: *const Inst, a: P, o: *mut usize) -> c_int {
+    let mut c = *c; let mut e: Vec<S> = if c.ne == 0 { vec![] } else { std::slice::from_raw_parts(c.e, c.ne as usize).to_vec() }; for x in &mut e { if txt(*x) == ANDROID { *x = extensao().as_ptr() } } c.e = e.as_ptr();
+    let r = f!(c"vkCreateInstance", (*const Inst, P, *mut usize) -> c_int)(&c, a, o); if r != 0 { eprintln!("[vulkan] vkCreateInstance: {r}") } r
+}
+/// Há uma placa que desenha e também mostra nesta tela? Sem isso o motor quebra em vez de passar para o OpenGL ES. Só vale depois que a janela existe.
+pub fn mostra() -> bool { static M: OnceLock<bool> = OnceLock::new(); ativo() && *M.get_or_init(|| { let r = unsafe { sondar() }.unwrap_or(false); if !r { println!("[vulkan] nenhuma placa consegue mostrar nesta tela; usando OpenGL ES") } r }) }
+unsafe fn sondar() -> Option<bool> {
+    let ext = [c"VK_KHR_surface".as_ptr(), extensao().as_ptr()]; let c = Inst { t: 1, next: std::ptr::null_mut(), flags: 0, app: std::ptr::null_mut(), nl: 0, l: std::ptr::null(), ne: 2, e: ext.as_ptr() }; let z = std::ptr::null_mut(); let mut i = 0usize;
+    if f!(c"vkCreateInstance", (*const Inst, P, *mut usize) -> c_int)(&c, z, &mut i) != 0 { return None } let mut s = 0u64; let mut ok = None;
+    if criar_sup(i, z, z, &mut s) == 0 { let mut g = [0usize; 16]; let mut n = 16; f!(c"vkEnumeratePhysicalDevices", (usize, *mut U, *mut usize) -> c_int)(i, &mut n, g.as_mut_ptr());
+        // o motor escolhe a placa dedicada, se houver; é ela que precisa servir (tipo 2, em VkPhysicalDeviceProperties + 16)
+        let tipo = |g: usize| { let mut b = [0u8; 2048]; f!(c"vkGetPhysicalDeviceProperties", (usize, *mut u8) -> ())(g, b.as_mut_ptr()); b[16] }; let g = &g[..n as usize]; let g = *g.iter().find(|g| tipo(**g) == 2).or(g.first())?;
+        let mut q = [[0u32; 6]; 16]; let mut m = 16; f!(c"vkGetPhysicalDeviceQueueFamilyProperties", (usize, *mut U, *mut [U; 6]) -> ())(g, &mut m, q.as_mut_ptr());
+        ok = Some((0..m).any(|k| { let mut v = 0; q[k as usize][0] & 1 != 0 && f!(c"vkGetPhysicalDeviceSurfaceSupportKHR", (usize, U, u64, *mut U) -> c_int)(g, k, s, &mut v) == 0 && v != 0 })); f!(c"vkDestroySurfaceKHR", (usize, u64, P) -> ())(i, s, z); }
+    f!(c"vkDestroyInstance", (usize, P) -> ())(i, z); ok
+}
+#[repr(C)] struct SupX { t: U, next: P, flags: U, dpy: P, w: usize }
+unsafe extern "C" fn criar_sup(i: usize, _: P, a: P, o: *mut u64) -> c_int {
+    let (t, d, w) = match janela::wayland() { Some((d, s)) => (1000006000, d, s), None => (1000004000, janela::dpy(), crate::android::WIN.xid.load(SeqCst) as usize) };
+    let c = SupX { t, next: std::ptr::null_mut(), flags: 0, dpy: d, w }; let n = if t == 1000006000 { c"vkCreateWaylandSurfaceKHR" } else { c"vkCreateXlibSurfaceKHR" };
+    let p = f!(c"vkGetInstanceProcAddr", (usize, S) -> usize)(i, n.as_ptr()); if p == 0 { eprintln!("[vulkan] {} ausente", n.to_string_lossy()); return -7 }
+    let r = std::mem::transmute::<usize, unsafe extern "C" fn(usize, *const SupX, P, *mut u64) -> c_int>(p)(i, &c, a, o); println!("[vulkan] superfície {}: {r}", if t == 1000006000 { "Wayland" } else { "X11" }); r
+}
+/// No Wayland o tamanho da superfície é indefinido (!0); no Android ele sempre existe.
+unsafe extern "C" fn capacidades(g: usize, s: u64, o: *mut [U; 13]) -> c_int {
+    PLACA.store(g, SeqCst); let r = f!(c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", (usize, u64, *mut [U; 13]) -> c_int)(g, s, o);
+    if r == 0 { let c = &mut *o; if c[2] == !0 { let (w, h) = crate::android::size(); c[2] = w as U; c[3] = h as U; } } r
+}
+#[repr(C)] #[derive(Clone, Copy)] struct Cadeia { t: U, next: P, flags: U, sup: u64, min: U, fmt: U, cor: U, w: U, h: U, cam: U, uso: U, modo: U, nq: U, q: P, giro: U, alfa: U, apres: U, corta: U, velha: u64 }
+unsafe extern "C" fn criar_cadeia(d: usize, c: *const Cadeia, a: P, o: *mut u64) -> c_int {
+    let mut c = *c; let g = PLACA.load(SeqCst);
+    if g != 0 { let mut k = [0; 13]; capacidades(g, c.sup, &mut k); if k[11] & c.alfa == 0 { c.alfa = k[11] & k[11].wrapping_neg() } if k[9] & c.giro == 0 { c.giro = k[10] }
+        // sem vsync quem marca o ritmo é o limite de FPS do próprio Roblox; CAMADA_VSYNC=1 devolve o vsync
+        if c.apres == 2 && !std::env::var("CAMADA_VSYNC").is_ok_and(|v| v == "1") { let mut m = [0; 16]; let mut n = 16; f!(c"vkGetPhysicalDeviceSurfacePresentModesKHR", (usize, u64, *mut U, *mut U) -> c_int)(g, c.sup, &mut n, m.as_mut_ptr());
+            if let Some(x) = [1, 0].into_iter().find(|x| m[..n as usize].contains(x)) { c.apres = x; if x == 1 && (k[1] == 0 || k[1] >= 3) { c.min = c.min.max(3) } } } }
+    let r = do_dev(c"vkCreateSwapchainKHR", d).map_or(-7, |p| std::mem::transmute::<usize, unsafe extern "C" fn(usize, *const Cadeia, P, *mut u64) -> c_int>(p)(d, &c, a, o));
+    println!("[vulkan] swapchain {}x{} com {} imagens, {}: {r}", c.w, c.h, c.min, ["sem vsync (immediate)", "sem vsync (mailbox)", "vsync", "vsync frouxo"].get(c.apres as usize).unwrap_or(&"?")); r
+}
+unsafe fn do_dev(n: &std::ffi::CStr, d: usize) -> Option<usize> { let p = f!(c"vkGetDeviceProcAddr", (usize, S) -> usize)(d, n.as_ptr()); (p != 0).then_some(p) }
+unsafe extern "C" fn apresentar(q: usize, i: P) -> c_int {
+    static P1: AtomicUsize = AtomicUsize::new(0); let mut p = P1.load(SeqCst); if p == 0 { p = do_dev(c"vkQueuePresentKHR", GIPA_DEV.load(SeqCst)).unwrap_or_else(|| real(c"vkQueuePresentKHR")); P1.store(p, SeqCst) }
+    let r = std::mem::transmute::<usize, unsafe extern "C" fn(usize, P) -> c_int>(p)(q, i);
+    if QUADROS.fetch_add(1, SeqCst) == 0 { let g = PLACA.load(SeqCst); let mut b = [0u8; 2048]; if g != 0 { f!(c"vkGetPhysicalDeviceProperties", (usize, *mut u8) -> ())(g, b.as_mut_ptr()) } let v = u32::from_le_bytes(b[..4].try_into().unwrap()); println!("[vulkan] primeiro quadro; GPU: {} / Vulkan {}.{}.{}", txt(b[20..].as_ptr() as S), v >> 22 & 127, v >> 12 & 1023, v & 4095) }
+    // VK_SUBOPTIMAL_KHR não é erro: o motor recria a swapchain quando recebe o novo tamanho da janela
+    if r == 1000001003 { 0 } else { static E: AtomicU64 = AtomicU64::new(0); if r != 0 && E.fetch_add(1, SeqCst) < 5 { eprintln!("[vulkan] vkQueuePresentKHR: {r}") } r }
+}
+unsafe extern "C" fn gipa(i: usize, n: S) -> usize { let t = txt(n); if let Some(p) = nosso(&t) { return p } f!(c"vkGetInstanceProcAddr", (usize, S) -> usize)(i, n) }
+unsafe extern "C" fn gdpa(d: usize, n: S) -> usize { let t = txt(n); if let "vkCreateSwapchainKHR" | "vkQueuePresentKHR" = t.as_str() { GIPA_DEV.store(d, SeqCst); return nosso(&t).unwrap() } f!(c"vkGetDeviceProcAddr", (usize, S) -> usize)(d, n) }
+fn nosso(n: &str) -> Option<usize> { Some(match n { "vkGetInstanceProcAddr" => gipa as *const () as usize, "vkGetDeviceProcAddr" => gdpa as *const () as usize, "vkCreateInstance" => criar_inst as *const () as usize, "vkEnumerateInstanceExtensionProperties" => ext_inst as *const () as usize,
+    "vkCreateAndroidSurfaceKHR" => criar_sup as *const () as usize, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR" => capacidades as *const () as usize, "vkCreateSwapchainKHR" => criar_cadeia as *const () as usize, "vkQueuePresentKHR" => apresentar as *const () as usize, _ => return None }) }
+pub fn get(n: &str) -> Option<usize> { if !n.starts_with("vk") || !ativo() { return None } nosso(n).or_else(|| { let c = std::ffi::CString::new(n).ok()?; let p = unsafe { real(&c) }; (p != 0).then_some(p) }) }
+#[cfg(test)] mod t { use super::*; #[test] fn estruturas() { assert_eq!((std::mem::size_of::<Inst>(), std::mem::size_of::<Cadeia>(), std::mem::size_of::<SupX>()), (64, 104, 40)); assert_eq!((std::mem::offset_of!(Cadeia, alfa), std::mem::offset_of!(Cadeia, apres), std::mem::offset_of!(Cadeia, velha)), (84, 88, 96)); assert!(get("eglX").is_none()); } }

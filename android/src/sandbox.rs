@@ -1,0 +1,39 @@
+//! Isola o Roblox com o bubblewrap (bwrap): ele só enxerga o sistema em modo leitura, os arquivos do jogo e a pasta de dados da camada.
+use std::{os::unix::process::CommandExt, path::{Path, PathBuf}, process::{Command, Stdio}};
+pub fn dentro() -> bool { std::env::var_os("CAMADA_SANDBOX").is_some() || Path::new("/.flatpak-info").exists() }
+/// `ler`: pastas só para leitura; `gravar`: a pasta de dados.
+fn argumentos(ler: &[PathBuf], gravar: &Path) -> Vec<String> {
+    let mut a: Vec<String> = ["--unshare-pid", "--unshare-uts", "--unshare-cgroup-try", "--proc", "/proc", "--dev", "/dev", "--ro-bind", "/sys", "/sys", "--tmpfs", "/tmp", "--tmpfs", "/run"].map(String::from).to_vec();
+    // sem isto um programa poderia digitar no seu terminal; os kernels novos já bloqueiam, e assim o Ctrl+C continua funcionando
+    if std::fs::read_to_string("/proc/sys/dev/tty/legacy_tiocsti").map_or(true, |x| x.trim() != "0") { a.push("--new-session".into()) }
+    let mut p = |t: &str, x: &str| a.extend([t.into(), x.into(), x.to_string()]); p("--ro-bind", "/usr"); p("--ro-bind", "/etc");
+    for d in ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/nix", "/gnu", "/opt/nvidia", "/var/cache/fontconfig", "/run/systemd/resolve", "/run/NetworkManager/resolv.conf", "/run/opengl-driver", "/run/udev/data"] { p("--ro-bind-try", d) }
+    p("--dev-bind-try", "/dev/dri"); p("--dev-bind-try", "/dev/input"); if let Ok(d) = std::fs::read_dir("/dev") { for e in d.flatten() { let n = e.file_name().to_string_lossy().into_owned(); if n.starts_with("nvidia") || n == "kfd" { p("--dev-bind-try", &format!("/dev/{n}")) } } }
+    let v = |n: &str| std::env::var(n).ok().filter(|x| !x.is_empty());
+    if let Some(h) = v("HOME") { a.extend(["--tmpfs".into(), h.clone()]); for d in [".local/share/fonts", ".fonts", ".config/fontconfig", ".icons", ".local/share/icons", ".config/pulse/cookie"] { a.extend(["--ro-bind-try".into(), format!("{h}/{d}"), format!("{h}/{d}")]) } }
+    let mut t = |x: String| a.extend(["--ro-bind-try".into(), x.clone(), x]);
+    // só a tela em uso: com o Wayland nativo o servidor X fica de fora
+    let x11 = std::env::var("CAMADA_JANELA").is_ok_and(|j| j == "x11") || v("WAYLAND_DISPLAY").is_none(); if x11 { t("/tmp/.X11-unix".into()); if let Some(x) = v("XAUTHORITY") { t(x) } }
+    if let Some(r) = v("XDG_RUNTIME_DIR") { if let (Some(w), false) = (v("WAYLAND_DISPLAY"), x11) { t(if w.starts_with('/') { w } else { format!("{r}/{w}") }) } t(format!("{r}/pulse")); t(format!("{r}/pipewire-0")); if v("CAMADA_DISCORD_ID").is_some() { for i in 0..3 { t(format!("{r}/discord-ipc-{i}")); t(format!("{r}/app/com.discordapp.Discord/discord-ipc-{i}")) } } }
+    for d in ler { let d = d.to_string_lossy().into_owned(); a.extend(["--ro-bind".into(), d.clone(), d]) } let g = gravar.to_string_lossy().into_owned(); a.extend(["--bind".into(), g.clone(), g, "--chdir".into(), "/".into()]);
+    for e in ["DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "SSH_AUTH_SOCK", "SESSION_MANAGER", "GNOME_KEYRING_CONTROL", if x11 { "WAYLAND_DISPLAY" } else { "DISPLAY" }] { a.extend(["--unsetenv".into(), e.into()]) } a.extend(["--setenv".into(), "CAMADA_SANDBOX".into(), "1".into()]); a
+}
+/// Reabre o programa dentro do isolamento. Só volta se não for possível.
+pub fn entrar(ler: &[PathBuf], gravar: &Path, args: &[String]) {
+    let Ok(eu) = std::env::current_exe() else { return }; let mut l = ler.to_vec(); l.push(eu.clone()); let a = argumentos(&l, gravar);
+    let prova = Command::new("bwrap").args(&a).arg("/bin/true").stdout(Stdio::null()).stderr(Stdio::piped()).output();
+    let e = match prova { Err(_) => "o bwrap não está instalado (pacote bubblewrap)".to_string(), Ok(o) if !o.status.success() => format!("o bwrap falhou: {}", String::from_utf8_lossy(&o.stderr).trim()), Ok(_) => Command::new("bwrap").args(&a).arg(&eu).args(args).exec().to_string() };
+    eprintln!("AVISO: rodando SEM isolamento: {e}");
+}
+/// --testar-sandbox: tenta alcançar o que deveria estar fora do alcance.
+pub fn testar(dados: &str) -> i32 {
+    let v = |n: &str| std::env::var(n).unwrap_or_default(); let (h, r) = (v("HOME"), v("XDG_RUNTIME_DIR")); let mut ruim = 0; let mut diz = |n: &str, ok: bool| { println!("[sandbox] {} {n}", if ok { "ok   " } else { ruim += 1; "FALHA" }) };
+    diz("ativo", dentro()); let visto: Vec<String> = std::fs::read_dir(&h).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !matches!(n.as_str(), ".local" | ".config" | ".icons" | ".fonts")).collect()).unwrap_or_default();
+    diz("pasta pessoal vazia", visto.is_empty()); for d in [".ssh", ".gnupg", ".mozilla", ".config/google-chrome", ".var", "Downloads"] { diz(&format!("sem acesso a ~/{d}"), !Path::new(&h).join(d).exists()) }
+    diz("sem D-Bus da sessão", !Path::new(&format!("{r}/bus")).exists() && v("DBUS_SESSION_BUS_ADDRESS").is_empty()); diz("sem portal de documentos", !Path::new(&format!("{r}/doc")).exists()); diz("sem D-Bus do sistema", !Path::new("/run/dbus/system_bus_socket").exists());
+    diz("sistema só para leitura", ["/usr", "/etc"].iter().all(|d| std::fs::write(format!("{d}/.camada-teste"), "").is_err())); diz("não vê outros processos", std::fs::read_dir("/proc").map_or(true, |d| d.flatten().filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())).count() < 5));
+    let t = format!("{dados}/.teste"); diz("grava na pasta de dados", std::fs::write(&t, "x").is_ok()); let _ = std::fs::remove_file(t);
+    // o que precisa continuar alcançável; pode não existir neste computador, então só informa
+    let liga = |p: String| std::os::unix::net::UnixStream::connect(p).is_ok(); println!("[sandbox] som: {}, Wayland: {}, X11: {}, placa de vídeo: {}, controles: {}, internet: {}", liga(format!("{r}/pulse/native")), liga(format!("{r}/{}", v("WAYLAND_DISPLAY"))), !v("DISPLAY").is_empty(), Path::new("/dev/dri").exists(), Path::new("/dev/input").exists(), std::net::ToSocketAddrs::to_socket_addrs(&("www.roblox.com", 443)).is_ok());
+    ruim
+}

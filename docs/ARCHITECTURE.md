@@ -1,0 +1,45 @@
+# How it works
+
+`libroblox.so` is an ordinary x86-64 ELF library built for Android. camada-android maps it into its own process and answers every call it makes to Android.
+
+## Startup
+
+1. `pacote.rs` downloads the APK, checks its v2 signature against Roblox's certificate and extracts the library and assets.
+2. `sandbox.rs` restarts the program inside bubblewrap.
+3. `elf.rs` maps the library, applies relocations and resolves each imported symbol to our code or to the system's library.
+4. `app.rs` calls the native methods in the order the app's Java code does, then runs the main loop.
+
+## Modules (`android/src`)
+
+| File | Role |
+|---|---|
+| `main.rs` | options, symbol lookup, crash handler and reports |
+| `pacote.rs` | download, signature check, extraction, updates and rollback |
+| `sandbox.rs` | bubblewrap arguments and self-test |
+| `elf.rs` | ELF loader (including APS2 packed relocations) |
+| `bionic.rs` | differences between Android's libc and glibc |
+| `android.rs` | `ALooper`, `AAsset`, `AConfiguration`, `ANativeWindow` |
+| `jni.rs`, `java.rs` | JavaVM/JNIEnv with reference counting, and the Java classes the engine uses |
+| `app.rs` | startup order, main loop, input forwarding |
+| `janela.rs`, `wayland.rs` | X11 and Wayland windows, keyboard, mouse, text box |
+| `controle.rs` | gamepads through evdev |
+| `egl.rs`, `vulkan.rs` | connect the engine's graphics to the real window |
+| `sles.rs` | sound output and microphone on PulseAudio/PipeWire |
+| `web.rs` | session, permissions, and web windows (WebKitGTK in a separate process) |
+| `links.rs` | `roblox://` links, handing them to an open window, Discord presence |
+
+## Design notes
+
+- **No crates, no headers.** System libraries are opened with `dlopen`, so a missing optional one only disables a feature.
+- **Java objects** use reference counting. A freed object waits two seconds in quarantine, because the engine sometimes reads one just after releasing it.
+- **Vulkan** calls go straight to the system driver. Only what involves the Android window is translated. If the graphics card can't present to the window, OpenGL ES is used.
+- **Shader cache:** the driver's cache is kept in `dados/cache-gpu`, so it survives the sandbox and updates.
+- **Input:** the main loop wakes up as soon as the display server sends something.
+- **Links** from the website carry a login ticket. It is discarded, and the session already open here is used.
+
+## Tests
+
+`./compilar.sh testar` runs the unit tests. Extra ones:
+
+- `CAMADA_TESTE_TELA=1` tests raw mouse input and needs an X11 display, such as Xvfb.
+- `CAMADA_TESTE_APK=file` checks the signature code against a real Roblox APK.

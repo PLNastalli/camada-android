@@ -1,5 +1,5 @@
 #![allow(static_mut_refs)]
-mod android; mod app; mod bionic; mod c; mod egl; mod elf; mod janela; mod java; mod jni; mod pacote; mod sles; mod web;
+mod android; mod app; mod bionic; mod c; mod controle; mod egl; mod elf; mod janela; mod java; mod jni; mod links; mod pacote; mod sandbox; mod sles; mod vulkan; mod wayland; mod web;
 pub fn verbose() -> bool { static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var_os("CAMADA_LOG").is_some()) }
 use c::*;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -8,7 +8,7 @@ std::arch::global_asm!(".globl _start", "_start:", "xor ebp, ebp", "mov r9, rdx"
 
 static STAGE: AtomicUsize = AtomicUsize::new(0);
 pub fn resolve(n: &str) -> Option<usize> { unsafe {
-    android::get(n).or_else(|| egl::get(n)).or_else(|| sles::get(n)).or_else(|| bionic::get(n)).or_else(|| {
+    android::get(n).or_else(|| egl::get(n)).or_else(|| vulkan::get(n)).or_else(|| sles::get(n)).or_else(|| bionic::get(n)).or_else(|| {
         let l = if n.starts_with("egl") { c"libEGL.so.1" } else if n.starts_with("gl") { c"libGLESv2.so.2" } else { return None };
         let h = dlopen(l.as_ptr(), 2); if h.is_null() { return None }
         let s = std::ffi::CString::new(n).ok()?; let p = dlsym(h, s.as_ptr()) as usize; (p != 0).then_some(p)
@@ -24,11 +24,25 @@ unsafe extern "C" fn crash(sig: c_int, si: *const usize, uc: *const usize) {
     let r = |i: usize| *uc.add(5 + i); // gregs: r8..r15 rdi rsi rbp rbx rdx rax rcx rsp rip
     let nome = |a: usize| match elf::LIB.get() { Some(l) if l.has(a) => format!("lib+{:#x}", a - l.base), _ => { let mut i: DlInfo = std::mem::zeroed();
         if dladdr(a as P, &mut i) != 0 { format!("{}+{:#x} ({})", txt(i.fname).rsplit('/').next().unwrap(), a - i.fbase as usize, txt(i.sname)) } else { format!("{a:#x}") } } };
-    eprintln!("[camada] sinal {sig} (thread {}) em {} endereço={:#x} etapa={}", std::fs::read_to_string("/proc/thread-self/comm").unwrap_or_default().trim(), nome(r(16)), *si.add(2), STAGE.load(SeqCst));
+    let mut rel = format!("[camada] sinal {sig} (thread {}) em {} endereço={:#x} etapa={}", std::fs::read_to_string("/proc/thread-self/comm").unwrap_or_default().trim(), nome(r(16)), *si.add(2), STAGE.load(SeqCst)); eprintln!("{rel}");
     let sp = r(15) as *const usize; let mut n = 0;
-    for i in 0..200 { let v = *sp.add(i); if elf::LIB.get().is_some_and(|l| l.has(v)) { eprintln!("    pilha: {}", nome(v)); n += 1; if n > 11 { break } } }
-    _exit(128 + sig)
+    for i in 0..200 { let v = *sp.add(i); if elf::LIB.get().is_some_and(|l| l.has(v)) { let l = format!("    pilha: {}", nome(v)); eprintln!("{l}"); rel += "\n"; rel += &l; n += 1; if n > 11 { break } } }
+    relatar(&rel); _exit(128 + sig)
 }
+/// Relatório de falha em dados/falhas (os 5 últimos). Fica só no computador: nada é enviado, e não há nome de usuário, conta, cookies nem endereços da internet.
+fn relatar(t: &str) {
+    let Some(d) = java::DIRS.get() else { return }; let p = format!("{}/falhas", d.data); let _ = std::fs::create_dir_all(&p); let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let so = std::fs::read_to_string("/etc/os-release").unwrap_or_default().lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|x| x.trim_matches('"').to_string())).unwrap_or_default(); let k = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let _ = std::fs::write(format!("{p}/{s}.txt"), format!("camada-android {} · Roblox {} · {so} · kernel {} · {} · {} · sandbox {}\n{t}\n", env!("CARGO_PKG_VERSION"), java::versao(), k.trim(), if janela::wayland().is_some() { "Wayland" } else { "X11" }, if vulkan::ativo() { "Vulkan" } else { "OpenGL" }, sandbox::dentro()));
+    let mut v = falhas(&d.data); while v.len() > 5 { let _ = std::fs::remove_file(v.remove(0)); }
+}
+/// Bibliotecas carregadas durante o uso. As opcionais só desligam um recurso.
+fn conferir() -> i32 {
+    let mut ruim = 0; for (n, alt, falta) in [("libcrypto.so.3", "libcrypto.so.1.1", ""), ("libz.so.1", "", ""), ("libEGL.so.1", "", ""), ("libGLESv2.so.2", "", ""), ("libcairo.so.2", "", ""), ("libgtk-3.so.0", "", ""), ("libwebkit2gtk-4.1.so.0", "", ""), ("libX11.so.6", "", "sem janela X11"), ("libXrandr.so.2", "", "sem taxa do monitor no X11"), ("libXi.so.6", "", "sem mouse bruto no X11"), ("libwayland-client.so.0", "", "sem Wayland nativo"), ("libwayland-egl.so.1", "", "sem OpenGL no Wayland"), ("libwayland-cursor.so.0", "", "sem cursor no Wayland"), ("libxkbcommon.so.0", "", "sem Wayland nativo"), ("libvulkan.so.1", "", "sem Vulkan: usa OpenGL ES"), ("libpulse-simple.so.0", "", "sem som")] {
+        let ok = [n, alt].iter().any(|x| !x.is_empty() && !unsafe { dlopen(std::ffi::CString::new(*x).unwrap().as_ptr(), 1) }.is_null()); if !ok && falta.is_empty() { ruim += 1 } println!("{} {n}{}", if ok { "ok     " } else if falta.is_empty() { "FALTA  " } else { "aviso  " }, if ok || falta.is_empty() { String::new() } else { format!(" ({falta})") }) }
+    for (n, falta) in [("curl", ""), ("bwrap", "sem isolamento")] { let ok = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(n).exists())); if !ok && falta.is_empty() { ruim += 1 } println!("{} {n}", if ok { "ok     " } else if falta.is_empty() { "FALTA  " } else { "aviso  " }) } ruim
+}
+fn falhas(dados: &str) -> Vec<std::path::PathBuf> { let mut v: Vec<_> = std::fs::read_dir(format!("{dados}/falhas")).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "txt")).collect()).unwrap_or_default(); v.sort(); v }
 unsafe fn handlers() {
     let st = mmap(std::ptr::null_mut(), 1 << 17, 3, 0x22, -1, 0) as u64; sigaltstack([st, 0, 1 << 17].as_ptr(), std::ptr::null_mut());
     for s in [4, 5, 6, 7, 8, 11] { let mut a = [0u64; 19]; a[0] = crash as *const () as u64; a[17] = 0x0800_0004; sigaction(s, a.as_ptr() as _, std::ptr::null_mut()); }
@@ -36,12 +50,24 @@ unsafe fn handlers() {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--webview") { unsafe { web::processo() } }
+    if args.iter().any(|a| a == "--testar-microfone") { unsafe { sles::testar_microfone() } return }
     if args.iter().any(|a| a == "--testar-audio") { unsafe { sles::testar() } return }
-    if args.iter().any(|a| a == "--ajuda" || a == "--help") { println!("uso: camada-android [opções] [biblioteca.so]\n  (sem opções)     abre o Roblox; na primeira vez, baixa o APK oficial\n  --instalar       baixa a versão mais recente\n  --apk=ARQUIVO    instala de um .apk, .xapk ou .apkm que você já tem (pode repetir para APKs divididos)\n  --so-analisar    lista as funções do Android que faltam\n  --testar-audio   toca um tom de 1 s\n  --segundos=N     fecha sozinho depois de N segundos"); return }
+    if args.iter().any(|a| a == "--ajuda" || a == "--help") { println!("uso: camada-android [opções] [biblioteca.so]\n  (sem opções)     abre o Roblox; na primeira vez, baixa o APK oficial\n  --instalar       baixa a versão mais recente\n  --apk=ARQUIVO    instala de um .apk, .xapk ou .apkm que você já tem (pode repetir para APKs divididos)\n  roblox://...     abre o link (na janela já aberta, se houver)\n  --voltar-versao  volta para a versão anterior do Roblox\n  --relatorio      mostra o relatório da última falha\n  --sem-sandbox    não isola o Roblox do resto do sistema\n  --testar-sandbox confere o isolamento\n  --conferir       confere se o sistema tem as bibliotecas necessárias\n  --so-analisar    lista as funções do Android que faltam\n  --testar-audio   toca um tom de 1 s\n  --testar-microfone  grava 1 s e mostra só o volume\n  --segundos=N     fecha sozinho depois de N segundos"); return }
     let apks: Vec<String> = args.iter().filter_map(|a| a.strip_prefix("--apk=").map(String::from)).collect(); if !apks.is_empty() || args.iter().any(|a| a == "--instalar") { std::process::exit(pacote::instalar(apks)) }
+    if args.iter().any(|a| a == "--voltar-versao") { match pacote::voltar(&pacote::base()) { Ok(v) => println!("Roblox {v}"), Err(e) => { eprintln!("erro: {e}"); std::process::exit(1) } } return }
+    let dados = pacote::dados().to_string_lossy().into_owned(); if args.iter().any(|a| a == "--relatorio") { match falhas(&dados).pop() { Some(p) => println!("{}\nPara contar o problema, cole o texto acima em https://github.com/PLNastalli/camada-android/issues", std::fs::read_to_string(p).unwrap_or_default()), None => println!("nenhuma falha registrada") } return }
+    let link = args.iter().find(|a| a.starts_with("roblox:") || a.starts_with("roblox-player:")); if let Some(l) = link { if links::normal(l).is_none() { eprintln!("erro: link do Roblox inválido"); std::process::exit(2) } if links::entregar(&dados, links::normal(l).as_deref()) { return } } let link = link.and_then(|l| links::normal(l));
+    if args.iter().any(|a| a == "--conferir") { std::process::exit(conferir()) }
     let only = args.iter().any(|a| a == "--so-analisar");
-    let p = match args.iter().find(|a| !a.starts_with("--")) { Some(p) => p.clone(), None => match pacote::preparar() { Err(e) => { eprintln!("erro: {e}"); std::process::exit(1) }
-        Ok(d) => { std::env::set_var("CAMADA_ASSETS", d.join("assets")); if std::env::var_os("CAMADA_DADOS").is_none() { std::env::set_var("CAMADA_DADOS", pacote::base().join("dados")) } d.join("libroblox.so").to_string_lossy().into_owned() } } }; let p = &p;
+    let p = match args.iter().find(|a| !a.starts_with("--") && !a.starts_with("roblox:") && !a.starts_with("roblox-player:")) { Some(p) => p.clone(), None => match pacote::preparar() { Err(e) => { eprintln!("erro: {e}"); std::process::exit(1) }
+        Ok(d) => { std::env::set_var("CAMADA_ASSETS", d.join("assets")); std::env::set_var("CAMADA_DADOS", &dados); std::env::set_var("CAMADA_VERSAO", java::versao()); d.join("libroblox.so").to_string_lossy().into_owned() } } }; let p = &p;
+    if let Ok(v) = std::env::var("CAMADA_VERSAO") { let _ = java::VERSAO.set(v); }
+    if !only { let d = std::env::var("CAMADA_DADOS").unwrap_or("dados".into()); let _ = std::fs::create_dir_all(&d); if let Ok(d) = std::fs::canonicalize(&d) { std::env::set_var("CAMADA_DADOS", &d);
+        // cache de shaders do driver junto dos dados, para sobreviver ao isolamento e às atualizações
+        let c = d.join("cache-gpu"); let _ = std::fs::create_dir_all(&c); for (k, v) in [("MESA_SHADER_CACHE_DIR", c.as_os_str()), ("__GL_SHADER_DISK_CACHE_PATH", c.as_os_str()), ("__GL_SHADER_DISK_CACHE", "1".as_ref()), ("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", "1".as_ref())] { if std::env::var_os(k).is_none() { std::env::set_var(k, v) } }
+        if !sandbox::dentro() && !args.iter().any(|a| a == "--sem-sandbox") { let a = std::path::PathBuf::from(std::env::var("CAMADA_ASSETS").unwrap_or("apk/assets".into()));
+            if let (Ok(p), Ok(a)) = (std::fs::canonicalize(p), std::fs::canonicalize(a)) { std::env::set_var("CAMADA_ASSETS", &a); let mut n: Vec<String> = args.iter().filter(|a| a.starts_with("--")).cloned().collect(); n.extend(link.clone()); n.push(p.to_string_lossy().into_owned()); sandbox::entrar(&[p.parent().unwrap().into(), a], &d, &n) } }
+        if args.iter().any(|a| a == "--testar-sandbox") { std::process::exit(sandbox::testar(&d.to_string_lossy())) } } }
     unsafe {
         bionic::init(); jni::init();
         let (lib, rep) = match elf::load(p, &resolve, &|n| stub(n)) { Ok(x) => x, Err(e) => { eprintln!("erro: {e}"); std::process::exit(1) } };
@@ -69,10 +95,11 @@ fn main() {
             // como o app faz ao iniciar: versões anteriores à 2.750 leem os certificados daqui
             let ca = format!("{}/exe/ssl", dirs.files); if let Ok(c) = std::fs::read(a.join("ssl/cacert.pem")) { let _ = std::fs::create_dir_all(&ca); let ca = format!("{ca}/cacert.pem"); if std::fs::read(&ca).ok().as_ref() != Some(&c) { let _ = std::fs::write(ca, c); } }
             let _ = android::ASSETS.set(a); let _ = java::DIRS.set(dirs);
+            links::escutar(&java::DIRS.get().unwrap().data); links::discord();
             if let Err(e) = janela::abrir(1280, 720) { eprintln!("erro: {e}"); fim(1) }
         }
         println!("[4] JNI_OnLoad devolveu {:#x}", app::onload());
-        if game && !args.iter().any(|a| a == "--so-carregar") { app::rodar(args.iter().find_map(|a| a.strip_prefix("--segundos=")?.parse().ok())); println!("[8] quadros desenhados: {}", egl::QUADROS.load(SeqCst)); println!("[9] áudio: {} quadros enviados, pico {}", sles::ENVIADOS.load(SeqCst), sles::PICO.load(SeqCst)); }
+        if game && !args.iter().any(|a| a == "--so-carregar") { app::rodar(args.iter().find_map(|a| a.strip_prefix("--segundos=")?.parse().ok()), link); println!("[8] quadros desenhados: {}", egl::QUADROS.load(SeqCst)); println!("[9] áudio: {} quadros enviados, pico {}", sles::ENVIADOS.load(SeqCst), sles::PICO.load(SeqCst)); println!("[10] objetos Java: {} vivos de {} criados", jni::VIVOS.load(SeqCst), jni::CRIADOS.load(SeqCst)); }
         fim(0)
     }
 }

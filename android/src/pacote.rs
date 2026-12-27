@@ -166,11 +166,22 @@ unsafe fn janela(fim: &'static Mutex<Option<R<String>>>) -> R<()> {
     fun!(g, "g_signal_connect_data", (P, S, P, P, P, c_int) -> u64)(w, c"destroy".as_ptr(), fechou as *const () as P, z, z, 0); fun!(g, "gtk_widget_show_all", (P) -> ())(w);
     let j = Box::leak(Box::new(Jan { gtk: g, txt, barra, fim })) as *mut Jan as P; fun!(g, "g_timeout_add", (u32, P, P) -> u32)(80, pulso as *const () as P, j); fun!(g, "gtk_main", () -> ())(); Ok(())
 }
+/// Versão instalada que não é a atual (a anterior, guardada em cada atualização).
+fn outra(b: &Path) -> Option<String> { let a = atual(b)?; let mut v: Vec<String> = std::fs::read_dir(b.join("roblox")).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|q| valida(q) && *q != a && b.join("roblox").join(q).join("libroblox.so").exists()).collect(); v.sort_by_key(|q| versao(q)); v.pop() }
+/// Troca para a versão anterior e não oferece de novo a que falhou.
+pub fn voltar(b: &Path) -> R<String> { let (a, o) = (atual(b).ok_or("o Roblox não foi instalado")?, outra(b).ok_or("não há outra versão guardada")?); let r = b.join("roblox");
+    io(std::fs::write(r.join("recusada"), &a), "gravar")?; io(std::fs::write(r.join("atual.novo"), &o), "gravar")?; io(std::fs::rename(r.join("atual.novo"), r.join("atual")), "gravar")?; let _ = std::fs::remove_file(r.join("tentativas")); Ok(o) }
+fn recusada(b: &Path, v: &str) -> bool { std::fs::read_to_string(b.join("roblox/recusada")).is_ok_and(|r| r.trim() == v) }
+/// Conta as aberturas de uma versão que nunca chegou a funcionar por 30 s. Depois de duas, volta para a anterior.
+fn vigiar(b: &Path, dados: &Path) { let Some(a) = atual(b) else { return }; let t = b.join("roblox/tentativas"); if std::fs::read_to_string(dados.join("versao-boa")).is_ok_and(|v| v == a) { let _ = std::fs::remove_file(t); return }
+    let n = std::fs::read_to_string(&t).ok().and_then(|x| x.strip_prefix(&format!("{a} "))?.parse::<u32>().ok()).unwrap_or(0);
+    if n >= 2 && outra(b).is_some_and(|o| versao(&o) < versao(&a)) { match voltar(b) { Ok(v) => { eprintln!("[pacote] o Roblox {a} não funcionou em {n} tentativas; voltando para o {v}"); return } Err(e) => eprintln!("[pacote] {e}") } } let _ = std::fs::write(t, format!("{a} {}", n + 1)); }
+pub fn dados() -> PathBuf { std::env::var_os("CAMADA_DADOS").map(PathBuf::from).unwrap_or_else(|| base().join("dados")) }
 /// Abertura normal: instala na primeira vez, procura versão nova uma vez por dia e devolve a pasta da versão. Sem internet, usa a que já tem.
 pub fn preparar() -> R<PathBuf> {
     let b = base(); let marca = b.join("roblox/verificado"); let filho = || { let _ = std::env::current_exe().and_then(|e| std::process::Command::new(e).arg("--instalar").status()); }; let recente = std::fs::metadata(&marca).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() < 86400);
-    match atual(&b) { None => filho(), Some(a) if !recente && std::env::var_os("CAMADA_SEM_ATUALIZAR").is_none() => { let _ = std::fs::write(&marca, ""); if let Ok((v, _)) = consultar("6") { if versao(&v) > versao(&a) { filho() } } } _ => {} }
-    let v = atual(&b).ok_or("o Roblox não foi instalado")?; let _ = crate::java::VERSAO.set(v.clone()); Ok(b.join("roblox").join(v))
+    match atual(&b) { None => filho(), Some(a) if !recente && std::env::var_os("CAMADA_SEM_ATUALIZAR").is_none() => { let _ = std::fs::write(&marca, ""); if let Ok((v, _)) = consultar("6") { if versao(&v) > versao(&a) && !recusada(&b, &v) { filho() } } } _ => {} }
+    vigiar(&b, &dados()); let v = atual(&b).ok_or("o Roblox não foi instalado")?; let _ = crate::java::VERSAO.set(v.clone()); Ok(b.join("roblox").join(v))
 }
 
 #[cfg(test)] mod t { use super::*;
@@ -181,6 +192,9 @@ pub fn preparar() -> R<PathBuf> {
         for k in 0..z.len() { let _ = itens(&z[..k]).map(|_| ()); let _ = conferir(&z[..k]); let _ = manifesto(&z[k..]); } assert!(itens(&zip(&[("a", b""), ("a", b"")])).is_err());
         let d = std::env::temp_dir().join(format!("camada-teste-{}", std::process::id())); assert!(extrair(&d, &[z]).is_err()); assert!(extrair(&d, &[zip(&[("x", b"")])]).is_err()); assert!(!d.exists()); }
     #[test] fn sha_e_versoes() { assert_eq!(hex(&sha256(&[b"a", b"bc"]).unwrap()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"); assert!(versao("2.750.1") > versao("2.749.1427") && versao("2.1000") > versao("2.999")); for v in ["", "..", "2..1", "../x", "2.a"] { assert!(!valida(v), "{v}") } }
+    #[test] fn volta_de_versao() { let b = std::env::temp_dir().join(format!("camada-volta-{}", std::process::id())); let r = b.join("roblox"); for v in ["2.10.1", "2.9.1"] { std::fs::create_dir_all(r.join(v).join("assets/content")).unwrap(); std::fs::write(r.join(v).join("libroblox.so"), "").unwrap(); } std::fs::write(r.join("atual"), "2.10.1").unwrap();
+        vigiar(&b, &b); vigiar(&b, &b); assert_eq!(atual(&b).unwrap(), "2.10.1"); std::fs::write(b.join("versao-boa"), "2.10.1").unwrap(); vigiar(&b, &b); std::fs::remove_file(b.join("versao-boa")).unwrap(); vigiar(&b, &b); vigiar(&b, &b); assert_eq!(atual(&b).unwrap(), "2.10.1"); vigiar(&b, &b);
+        assert_eq!(atual(&b).unwrap(), "2.9.1"); assert!(recusada(&b, "2.10.1") && !recusada(&b, "2.11.1")); for _ in 0..4 { vigiar(&b, &b) } assert_eq!(atual(&b).unwrap(), "2.9.1"); assert_eq!(voltar(&b).unwrap(), "2.10.1"); std::fs::remove_dir_all(&b).unwrap(); }
     #[test] fn api() { let d = b"lixo\x01https://download.pureapk.com/b/APK/Y29tLnJvYmxveC5jbGllbnRfMjQwODZfYmQ4ZmE2YjM?_fn=Um9ibG94X3YyLjc0OS4xNDI3X2Fwa3B1cmUuY29tLmFwaw&as=1\x02https://download.pureapk.com/b/APK/b3V0cm8?_fn=eA&k=1"; let o = ofertas(d); assert_eq!(o.len(), 1); assert_eq!(o[0].0, "2.749.1427"); assert!(o[0].1.ends_with("&as=1")); }
     /// Com um APK oficial em CAMADA_TESTE_APK: aceita o original e recusa qualquer byte trocado.
     #[test] fn assinatura_real() { let Some(a) = std::env::var_os("CAMADA_TESTE_APK") else { return }; let mut d = std::fs::read(a).unwrap(); conferir(&d).unwrap(); let e = fim_zip(&d).unwrap(); let cd = n(&d, e + 16, 4).unwrap();

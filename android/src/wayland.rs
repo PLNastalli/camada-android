@@ -1,0 +1,130 @@
+//! Janela nativa do Wayland, com dlopen e sem código gerado: as interfaces fora do protocolo básico são descritas aqui.
+//! Tudo roda na thread principal; o EGL e o Vulkan usam filas de eventos próprias.
+use crate::{android::WIN, c::*, janela::{Caixa, Ev}};
+use std::{ffi::CStr, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst}, OnceLock}, time::{Duration, Instant}};
+macro_rules! x { ($l:literal $s:ident $c:ident; $($n:ident($($a:ty),*) -> $r:ty;)*) => { #[allow(non_snake_case)] struct $s { $($n: unsafe extern "C" fn($($a),*) -> $r,)* }
+    unsafe fn $c() -> Option<$s> { let h = dlopen($l.as_ptr(), 2); if h.is_null() { return None } Some($s { $($n: { let p = dlsym(h, concat!(stringify!($n), "\0").as_ptr() as S); if p.is_null() { return None } std::mem::transmute(p) },)* }) } } }
+type Disp = unsafe extern "C" fn(*const c_void, P, u32, P, *const u64) -> c_int;
+x! { c"libwayland-client.so.0" L carrega; wl_display_connect(S) -> P; wl_display_get_fd(P) -> c_int; wl_display_roundtrip(P) -> c_int; wl_display_dispatch_pending(P) -> c_int; wl_display_prepare_read(P) -> c_int; wl_display_read_events(P) -> c_int; wl_display_cancel_read(P) -> (); wl_display_flush(P) -> c_int; wl_display_get_error(P) -> c_int; wl_display_disconnect(P) -> ();
+    wl_proxy_marshal_array_flags(P, u32, P, u32, u32, *mut u64) -> P; wl_proxy_add_dispatcher(P, Disp, usize, P) -> c_int; wl_proxy_get_version(P) -> u32; }
+x! { c"libxkbcommon.so.0" K teclado; xkb_context_new(c_int) -> P; xkb_keymap_new_from_string(P, S, c_int, c_int) -> P; xkb_keymap_unref(P) -> (); xkb_state_new(P) -> P; xkb_state_unref(P) -> (); xkb_state_update_mask(P, u32, u32, u32, u32, u32, u32) -> c_int; xkb_state_key_get_one_sym(P, u32) -> u32; xkb_state_key_get_utf8(P, u32, *mut u8, usize) -> c_int;
+    xkb_state_mod_name_is_active(P, S, c_int) -> c_int; xkb_keymap_key_repeats(P, u32) -> c_int; xkb_compose_table_new_from_locale(P, S, c_int) -> P; xkb_compose_state_new(P, c_int) -> P; xkb_compose_state_feed(P, u32) -> c_int; xkb_compose_state_get_status(P) -> c_int; xkb_compose_state_get_utf8(P, *mut u8, usize) -> c_int; xkb_compose_state_reset(P) -> (); }
+extern "C" { fn poll(f: *mut [c_int; 2], n: u64, t: c_int) -> c_int; fn close(f: c_int) -> c_int; fn munmap(p: P, n: usize) -> c_int; fn ftruncate(f: c_int, n: i64) -> c_int; }
+
+#[repr(C)] struct Msg { nome: S, ass: S, tipos: *const P }
+#[repr(C)] struct Iface { nome: S, ver: c_int, nm: c_int, m: *const Msg, ne: c_int, e: *const Msg }
+/// Cada mensagem é "nome assinatura". Os tipos ficam nulos: o libwayland só os exige em eventos que criam objetos, e nenhum destes cria.
+fn iface(nome: &'static CStr, ver: c_int, m: &[&str], e: &[&str]) -> P {
+    static NULOS: AtomicUsize = AtomicUsize::new(0); let z = { let p = NULOS.load(SeqCst); if p != 0 { p } else { let p = Box::leak(Box::new([0usize; 8])).as_ptr() as usize; NULOS.store(p, SeqCst); p } };
+    let f = |l: &[&str]| { let v: Vec<Msg> = l.iter().map(|t| { let (n, a) = t.split_once(' ').unwrap_or((t, "")); let c = |x: &str| std::ffi::CString::new(x).unwrap().into_raw() as S; Msg { nome: c(n), ass: c(a), tipos: z as *const P } }).collect(); Box::leak(v.into_boxed_slice()).as_ptr() };
+    Box::leak(Box::new(Iface { nome: nome.as_ptr(), ver, nm: m.len() as c_int, m: f(m), ne: e.len() as c_int, e: f(e) })) as *mut Iface as P
+}
+/// Quem recebe cada evento.
+#[derive(Clone, Copy, PartialEq)] #[repr(usize)] enum Q { Registro = 1, Base, Sup, Janela, Assento, Ponteiro, Teclado, Relativo, Trava, Escala, Saida, Buffer, Nada }
+struct Est { l: L, k: K, dpy: P, sup: usize, shm: P, comp: P, sub: P, base: P, decor: P, assento: P, restr: P, rel: P, vp: P, frac: P, ponteiro: P, tecla: P, top: P, vista: P, trava: P, i: Ifs,
+    logico: (i32, i32), novo: (i32, i32), escala: i32, conf: bool, serie: u32, pos: (f64, f64), roda: (f64, i32), hz: f32, ctx: P, mapa: P, est: P, comp_est: P, rep: (i32, i32), segura: Option<(u32, Instant)>, ctrl: bool, mostra: bool, cursor: Option<(P, i32, i32)>, caixa: Option<[P; 3]>, ev: Vec<Ev> }
+struct Ifs { base: P, xs: P, top: P, dm: P, d: P, rm: P, r: P, cm: P, t: P, vm: P, v: P, fm: P, f: P }
+static mut E: Option<Est> = None;
+static ATIVO: AtomicBool = AtomicBool::new(false);
+static TELA: OnceLock<(usize, usize)> = OnceLock::new();
+/// (wl_display, wl_surface)
+pub fn tela() -> Option<(P, usize)> { TELA.get().map(|t| (t.0 as P, t.1)) }
+pub fn ativo() -> bool { ATIVO.load(SeqCst) }
+unsafe fn core(n: &CStr) -> P { dlsym(dlopen(c"libwayland-client.so.0".as_ptr(), 2), n.as_ptr()) }
+impl Est {
+    unsafe fn novo(&self, p: P, op: u32, i: P, a: &[u64]) -> P { let mut a = a.to_vec(); /* o libwayland escreve o objeto novo aqui */ (self.l.wl_proxy_marshal_array_flags)(p, op, i, (self.l.wl_proxy_get_version)(p), 0, a.as_mut_ptr()) }
+    unsafe fn manda(&self, p: P, op: u32, a: &[u64]) { if !p.is_null() { let mut a = a.to_vec(); (self.l.wl_proxy_marshal_array_flags)(p, op, std::ptr::null_mut(), (self.l.wl_proxy_get_version)(p), 0, a.as_mut_ptr()); } }
+    /// Pedido que também destrói o objeto.
+    unsafe fn apaga(&self, p: P, op: u32) { if !p.is_null() { (self.l.wl_proxy_marshal_array_flags)(p, op, std::ptr::null_mut(), (self.l.wl_proxy_get_version)(p), 1, std::hint::black_box(&mut [0u64]).as_mut_ptr()); } }
+    unsafe fn ouve(&self, p: P, q: Q) { (self.l.wl_proxy_add_dispatcher)(p, recebe, q as usize, std::ptr::null_mut()); }
+    fn fisico(&self) -> (i32, i32) { let f = |v: i32| ((v as i64 * self.escala as i64 + 60) / 120).max(1) as i32; (f(self.logico.0), f(self.logico.1)) }
+    fn ponto(&self) -> (i32, i32) { let e = self.escala as f64 / 120.0; ((self.pos.0 * e) as i32, (self.pos.1 * e) as i32) }
+    unsafe fn tamanho(&mut self) { let (w, h) = self.fisico(); self.manda(self.vista, 2, &[self.logico.0 as u64, self.logico.1 as u64]);
+        if (w, h) != crate::android::size() { WIN.w.store(w, SeqCst); WIN.h.store(h, SeqCst); crate::egl::redimensionar(w, h); if self.conf { self.ev.push(Ev::Size(w, h)) } } }
+    unsafe fn seta(&self, mostra: bool) { if self.ponteiro.is_null() { return } let (s, x, y) = if mostra { self.cursor.unwrap_or((std::ptr::null_mut(), 0, 0)) } else { (std::ptr::null_mut(), 0, 0) }; self.manda(self.ponteiro, 0, &[self.serie as u64, s as u64, x as u64, y as u64]); }
+    unsafe fn tecla_ev(&mut self, k: u32, down: bool, rep: bool) { if self.est.is_null() { return }
+        let sym = (self.k.xkb_state_key_get_one_sym)(self.est, k + 8); let mut b = [0u8; 64]; let mut n = 0;
+        if down { n = (self.k.xkb_state_key_get_utf8)(self.est, k + 8, b.as_mut_ptr(), 64); // acentos: a tecla morta espera a seguinte
+            if !self.comp_est.is_null() { (self.k.xkb_compose_state_feed)(self.comp_est, sym); match (self.k.xkb_compose_state_get_status)(self.comp_est) { 1 | 3 => n = 0, 2 => { n = (self.k.xkb_compose_state_get_utf8)(self.comp_est, b.as_mut_ptr(), 64); (self.k.xkb_compose_state_reset)(self.comp_est) } _ => {} } } }
+        let text = String::from_utf8_lossy(&b[..n.clamp(0, 63) as usize]).chars().filter(|c| !c.is_control()).collect();
+        self.ev.push(Ev::Key { down, sym, scan: k as i32, state: if self.ctrl { 4 } else { 0 }, rep, text }) }
+}
+unsafe extern "C" fn recebe(q: *const c_void, p: P, op: u32, _: P, a: *const u64) -> c_int {
+    #[allow(static_mut_refs)] let Some(e) = E.as_mut() else { return 0 }; let u = |i: usize| *(a.add(i) as *const u32); let i = |n: usize| u(n) as i32; let fx = |n: usize| i(n) as f64 / 256.0; let q = q as usize; let eh = |x: Q| x as usize == q;
+    if eh(Q::Registro) { if op == 0 { let n = txt(*a.add(1) as S); let v = u(2); let nome = u(0);
+        let liga = |i: P, max: u32| (e.l.wl_proxy_marshal_array_flags)(p, 0, i, v.min(max), 0, std::hint::black_box(&mut [nome as u64, (*(i as *const Iface)).nome as u64, v.min(max) as u64, 0]).as_mut_ptr());
+        match n.as_str() { "wl_compositor" => e.comp = liga(core(c"wl_compositor_interface"), 4), "wl_subcompositor" => e.sub = liga(core(c"wl_subcompositor_interface"), 1), "wl_shm" => e.shm = liga(core(c"wl_shm_interface"), 1), "wl_seat" if e.assento.is_null() => { e.assento = liga(core(c"wl_seat_interface"), 8); e.ouve(e.assento, Q::Assento) }
+            "wl_output" => { let o = liga(core(c"wl_output_interface"), 2); e.ouve(o, Q::Saida) } "xdg_wm_base" => { e.base = liga(e.i.base, 3); e.ouve(e.base, Q::Base) } "zxdg_decoration_manager_v1" => e.decor = liga(e.i.dm, 1), "zwp_relative_pointer_manager_v1" => e.rel = liga(e.i.rm, 1), "zwp_pointer_constraints_v1" => e.restr = liga(e.i.cm, 1),
+            "wp_viewporter" => e.vp = liga(e.i.vm, 1), "wp_fractional_scale_manager_v1" => e.frac = liga(e.i.fm, 1), _ => {} } } }
+    else if eh(Q::Base) { e.manda(p, 3, &[u(0) as u64]) }
+    else if eh(Q::Janela) { match op { 0 => if i(0) > 0 && i(1) > 0 { e.novo = (i(0), i(1)) }, 1 => e.ev.push(Ev::Close), _ => {} } }
+    else if eh(Q::Sup) { e.manda(p, 4, &[u(0) as u64]); e.logico = e.novo; e.tamanho(); e.conf = true }
+    else if eh(Q::Escala) { e.escala = i(0).clamp(60, 960); e.tamanho() }
+    else if eh(Q::Saida) { if op == 1 && u(0) & 1 != 0 { e.hz = e.hz.max(i(3) as f32 / 1000.0) } }
+    else if eh(Q::Buffer) { e.apaga(p, 0) }
+    else if eh(Q::Assento) { if op == 0 { let c = u(0);
+        if c & 1 != 0 && e.ponteiro.is_null() { e.ponteiro = e.novo(p, 0, core(c"wl_pointer_interface"), &[0]); e.ouve(e.ponteiro, Q::Ponteiro); if !e.rel.is_null() { let r = e.novo(e.rel, 1, e.i.r, &[0, e.ponteiro as u64]); e.ouve(r, Q::Relativo) } }
+        if c & 2 != 0 && e.tecla.is_null() { e.tecla = e.novo(p, 1, core(c"wl_keyboard_interface"), &[0]); e.ouve(e.tecla, Q::Teclado) } } }
+    else if eh(Q::Relativo) { let s = e.escala as f64 / 120.0; if !e.trava.is_null() { let (x, y) = if crate::janela::quer_bruto() { (fx(4) as f32, fx(5) as f32) } else { ((fx(2) * s) as f32, (fx(3) * s) as f32) }; if let Some(Ev::Rel(a, b)) = e.ev.last_mut() { *a += x; *b += y } else { e.ev.push(Ev::Rel(x, y)) } } }
+    else if eh(Q::Ponteiro) { match op {
+        0 => { e.serie = u(0); if *a.add(1) as usize == e.sup { e.pos = (fx(2), fx(3)); let (x, y) = e.ponto(); e.ev.push(Ev::Move(x, y)) } e.seta(e.mostra && e.trava.is_null()) }
+        2 => { e.pos = (fx(1), fx(2)); let (x, y) = e.ponto(); if let Some(Ev::Move(a, b)) = e.ev.last_mut() { *a = x; *b = y } else { e.ev.push(Ev::Move(x, y)) } }
+        3 => { let b = match u(2) { 0x110 => 1, 0x111 => 3, 0x112 => 2, _ => 0 }; let (x, y) = e.ponto(); if b > 0 { e.ev.push(Ev::Button { down: u(3) == 1, b, x, y }) } }
+        4 => if u(1) == 0 { e.roda.0 += fx(2) * 12.0 }, 8 => if u(0) == 0 { e.roda.1 += i(1) * 120 }, 9 => if u(0) == 0 { e.roda.1 += i(1) },
+        // com roda física vale a contagem exata; no touchpad, a distância acumulada
+        5 => { static mut SOMA: f64 = 0.0; SOMA += if e.roda.1 != 0 { e.roda.1 as f64 } else { e.roda.0 }; e.roda = (0.0, 0); let (x, y) = e.ponto(); while SOMA.abs() >= 119.0 { let b = if SOMA < 0.0 { 4 } else { 5 }; SOMA -= 120.0 * SOMA.signum(); e.ev.push(Ev::Button { down: true, b, x, y }) } }
+        _ => {} } }
+    else if eh(Q::Teclado) { match op {
+        0 => { let (fd, n) = (i(1), u(2) as usize); let m = mmap(std::ptr::null_mut(), n, 1, 2, fd, 0); close(fd); if m as isize == -1 { return 0 }
+            let mapa = (e.k.xkb_keymap_new_from_string)(e.ctx, m as S, 1, 0); munmap(m, n); if mapa.is_null() { return 0 } if !e.est.is_null() { (e.k.xkb_state_unref)(e.est); (e.k.xkb_keymap_unref)(e.mapa) } e.mapa = mapa; e.est = (e.k.xkb_state_new)(mapa) }
+        1 => e.ev.push(Ev::Focus(true)), 2 => { e.segura = None; e.ev.push(Ev::Focus(false)) }
+        3 => { let (k, d) = (u(2), u(3) == 1); e.tecla_ev(k, d, false); if d { if !e.mapa.is_null() && (e.k.xkb_keymap_key_repeats)(e.mapa, k + 8) != 0 { e.segura = Some((k, Instant::now() + Duration::from_millis(e.rep.1.max(1) as u64))) } } else if e.segura.is_some_and(|s| s.0 == k) { e.segura = None } }
+        4 => if !e.est.is_null() { (e.k.xkb_state_update_mask)(e.est, u(1), u(2), u(3), 0, 0, u(4)); e.ctrl = (e.k.xkb_state_mod_name_is_active)(e.est, c"Control".as_ptr(), 8) > 0 },
+        5 => e.rep = (i(0), i(1)), _ => {} } }
+    0
+}
+/// Só vale onde o ambiente desenha a moldura e permite prender o ponteiro (KDE, wlroots...). Sem isso o XWayland funciona melhor.
+pub unsafe fn abrir(w: i32, h: i32, forcar: bool) -> Result<(), String> {
+    let l = carrega().ok_or("libwayland-client não encontrada")?; let k = teclado().ok_or("libxkbcommon não encontrada")?; let d = (l.wl_display_connect)(std::ptr::null()); if d.is_null() { return Err("sem servidor Wayland".into()) } let z = std::ptr::null_mut();
+    let i = Ifs { base: iface(c"xdg_wm_base", 3, &["destroy", "create_positioner n", "get_xdg_surface no", "pong u"], &["ping u"]), xs: iface(c"xdg_surface", 3, &["destroy", "get_toplevel n", "get_popup n?oo", "set_window_geometry iiii", "ack_configure u"], &["configure u"]),
+        top: iface(c"xdg_toplevel", 3, &["destroy", "set_parent ?o", "set_title s", "set_app_id s", "show_window_menu ouii", "move ou", "resize ouu", "set_max_size ii", "set_min_size ii", "set_maximized", "unset_maximized", "set_fullscreen ?o", "unset_fullscreen", "set_minimized"], &["configure iia", "close", "configure_bounds ii", "wm_capabilities a"]),
+        dm: iface(c"zxdg_decoration_manager_v1", 1, &["destroy", "get_toplevel_decoration no"], &[]), d: iface(c"zxdg_toplevel_decoration_v1", 1, &["destroy", "set_mode u", "unset_mode"], &["configure u"]),
+        rm: iface(c"zwp_relative_pointer_manager_v1", 1, &["destroy", "get_relative_pointer no"], &[]), r: iface(c"zwp_relative_pointer_v1", 1, &["destroy"], &["relative_motion uuffff"]),
+        cm: iface(c"zwp_pointer_constraints_v1", 1, &["destroy", "lock_pointer noo?ou", "confine_pointer noo?ou"], &[]), t: iface(c"zwp_locked_pointer_v1", 1, &["destroy", "set_cursor_position_hint ff", "set_region ?o"], &["locked", "unlocked"]),
+        vm: iface(c"wp_viewporter", 1, &["destroy", "get_viewport no"], &[]), v: iface(c"wp_viewport", 1, &["destroy", "set_source ffff", "set_destination ii"], &[]),
+        fm: iface(c"wp_fractional_scale_manager_v1", 1, &["destroy", "get_fractional_scale no"], &[]), f: iface(c"wp_fractional_scale_v1", 1, &["destroy"], &["preferred_scale u"]) };
+    let ctx = (k.xkb_context_new)(0); let loc = ["LC_ALL", "LC_CTYPE", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|v| !v.is_empty())).unwrap_or("C".into()); let tab = (k.xkb_compose_table_new_from_locale)(ctx, std::ffi::CString::new(loc).unwrap().as_ptr(), 0); let ce = if tab.is_null() { z } else { (k.xkb_compose_state_new)(tab, 0) };
+    E = Some(Est { l, k, dpy: d, sup: 0, shm: z, comp: z, sub: z, base: z, decor: z, assento: z, restr: z, rel: z, vp: z, frac: z, ponteiro: z, tecla: z, top: z, vista: z, trava: z, i, logico: (w, h), novo: (w, h), escala: 120, conf: false, serie: 0, pos: (0., 0.), roda: (0., 0), hz: 0., ctx, mapa: z, est: z, comp_est: ce, rep: (25, 600), segura: None, ctrl: false, mostra: true, cursor: None, caixa: None, ev: vec![] });
+    #[allow(static_mut_refs)] let e = E.as_mut().unwrap(); let r = e.novo(d, 1, core(c"wl_registry_interface"), &[0]); e.ouve(r, Q::Registro); (e.l.wl_display_roundtrip)(d);
+    let falta: Vec<&str> = [("wl_compositor", e.comp), ("wl_shm", e.shm), ("wl_seat", e.assento), ("xdg_wm_base", e.base)].iter().filter(|x| x.1.is_null()).map(|x| x.0).collect(); let extra: Vec<&str> = [("moldura do servidor", e.decor), ("trava do ponteiro", e.restr), ("movimento relativo", e.rel)].iter().filter(|x| x.1.is_null()).map(|x| x.0).collect();
+    if !falta.is_empty() || (!extra.is_empty() && !forcar) { let m = format!("o ambiente não oferece: {}", [falta, extra].concat().join(", ")); (e.l.wl_display_disconnect)(d); E = None; return Err(m) }
+    let si = core(c"wl_surface_interface"); let s = e.novo(e.comp, 0, si, &[0]); e.sup = s as usize; if !e.vp.is_null() { e.vista = e.novo(e.vp, 1, e.i.v, &[0, s as u64]); if !e.frac.is_null() { let f = e.novo(e.frac, 1, e.i.f, &[0, s as u64]); e.ouve(f, Q::Escala) } }
+    let xs = e.novo(e.base, 2, e.i.xs, &[0, s as u64]); e.ouve(xs, Q::Sup); e.top = e.novo(xs, 1, e.i.top, &[0]); e.ouve(e.top, Q::Janela); e.manda(e.top, 2, &[c"Roblox (camada-android)".as_ptr() as u64]); e.manda(e.top, 3, &[c"camada-android".as_ptr() as u64]); e.manda(e.top, 8, &[320, 240]);
+    if !e.decor.is_null() { let dc = e.novo(e.decor, 1, e.i.d, &[0, e.top as u64]); e.ouve(dc, Q::Nada); e.manda(dc, 1, &[2]) }
+    e.manda(s, 6, &[]); for _ in 0..50 { (e.l.wl_display_roundtrip)(d); if e.conf { break } } if !e.conf { return Err("o servidor Wayland não configurou a janela".into()) }
+    WIN.xid.store(1, SeqCst); let (w, h) = e.fisico(); WIN.w.store(w, SeqCst); WIN.h.store(h, SeqCst); let _ = TELA.set((d as usize, e.sup)); ATIVO.store(true, SeqCst); cursor(e);
+    println!("[janela] Wayland nativo, {w}x{h}, escala {:.2}", e.escala as f32 / 120.0); Ok(())
+}
+unsafe fn cursor(e: &mut Est) { let c = dlopen(c"libwayland-cursor.so.0".as_ptr(), 2); if c.is_null() { return } macro_rules! g { ($n:literal, ($($t:ty),*) -> $r:ty) => {{ let p = dlsym(c, $n.as_ptr()); if p.is_null() { return } std::mem::transmute::<P, unsafe extern "C" fn($($t),*) -> $r>(p) }} }
+    let nome = std::env::var("XCURSOR_THEME").ok().and_then(|n| std::ffi::CString::new(n).ok()); let tam = std::env::var("XCURSOR_SIZE").ok().and_then(|n| n.parse().ok()).unwrap_or(24); let t = g!(c"wl_cursor_theme_load", (S, c_int, P) -> P)(nome.as_ref().map_or(std::ptr::null(), |n| n.as_ptr()), tam, e.shm); if t.is_null() { return }
+    let f = g!(c"wl_cursor_theme_get_cursor", (P, S) -> *const u8); let mut k = f(t, c"default".as_ptr()); if k.is_null() { k = f(t, c"left_ptr".as_ptr()) } if k.is_null() { return } let im = **(k.add(8) as *const *const P as *const *const P); let b = g!(c"wl_cursor_image_get_buffer", (P) -> P)(im); if b.is_null() { return }
+    let v = *(im as *const [u32; 4]); let s = e.novo(e.comp, 0, core(c"wl_surface_interface"), &[0]); e.manda(s, 1, &[b as u64, 0, 0]); e.manda(s, 2, &[0, 0, v[0] as u64, v[1] as u64]); e.manda(s, 6, &[]); e.cursor = Some((s, v[2] as i32, v[3] as i32)); }
+#[allow(static_mut_refs)] pub unsafe fn fd() -> Option<c_int> { E.as_ref().map(|e| (e.l.wl_display_get_fd)(e.dpy)) }
+#[allow(static_mut_refs)] pub unsafe fn taxa() -> Option<f32> { E.as_ref().map(|e| e.hz).filter(|h| *h >= 15.0) }
+#[allow(static_mut_refs)] pub unsafe fn mostrar_cursor(on: bool) { if let Some(e) = E.as_mut() { e.mostra = on; e.seta(on && e.trava.is_null()); (e.l.wl_display_flush)(e.dpy); } }
+#[allow(static_mut_refs)] pub unsafe fn prender(on: bool) { let Some(e) = E.as_mut() else { return };
+    if on && e.trava.is_null() && !e.restr.is_null() && !e.ponteiro.is_null() { e.trava = e.novo(e.restr, 1, e.i.t, &[0, e.sup as u64, e.ponteiro as u64, 0, 2]); e.ouve(e.trava, Q::Trava); e.seta(false) } else if !on && !e.trava.is_null() { e.apaga(e.trava, 0); e.trava = std::ptr::null_mut(); e.seta(e.mostra) } (e.l.wl_display_flush)(e.dpy); }
+/// O texto fica numa subsuperfície transparente sobre o campo que o motor desenhou.
+#[allow(static_mut_refs)] pub unsafe fn editar(c: Option<&Caixa>, t: &CStr) { let Some(e) = E.as_mut() else { return };
+    let Some(c) = c else { if let Some([s, b, v]) = e.caixa.take() { e.apaga(v, 0); e.apaga(b, 0); e.apaga(s, 0); (e.l.wl_display_flush)(e.dpy); } return }; if e.sub.is_null() || e.vp.is_null() { return }
+    let lg = |v: i32| (v as i64 * 120 / e.escala as i64) as u64;
+    if e.caixa.is_none() { let s = e.novo(e.comp, 0, core(c"wl_surface_interface"), &[0]); let b = e.novo(e.sub, 1, core(c"wl_subsurface_interface"), &[0, s as u64, e.sup as u64]); e.manda(b, 1, &[lg(c.x), lg(c.y)]); e.manda(b, 5, &[]); let v = e.novo(e.vp, 1, e.i.v, &[0, s as u64]); e.manda(v, 2, &[lg(c.w).max(1), lg(c.h).max(1)]);
+        let r = e.novo(e.comp, 1, core(c"wl_region_interface"), &[0]); e.manda(s, 5, &[r as u64]); e.apaga(r, 0); e.caixa = Some([s, b, v]) }
+    let s = e.caixa.unwrap()[0]; let (w, h) = (c.w as usize, c.h as usize); let n = w * h * 4; let fd = syscall(319, c"camada".as_ptr(), 1u32) as c_int; if fd < 0 { return } if ftruncate(fd, n as i64) != 0 { close(fd); return } let m = mmap(std::ptr::null_mut(), n, 3, 1, fd, 0); if m as isize == -1 { close(fd); return }
+    crate::janela::desenhar_memoria(m, c, t); munmap(m, n); let po = e.novo(e.shm, 0, core(c"wl_shm_pool_interface"), &[0, fd as u32 as u64, n as u64]); let b = e.novo(po, 0, core(c"wl_buffer_interface"), &[0, 0, w as u64, h as u64, (w * 4) as u64, 0]); e.ouve(b, Q::Buffer); e.apaga(po, 1); close(fd);
+    e.manda(s, 1, &[b as u64, 0, 0]); e.manda(s, 2, &[0, 0, w as u64, h as u64]); e.manda(s, 6, &[]); (e.l.wl_display_flush)(e.dpy); }
+#[allow(static_mut_refs)] pub unsafe fn eventos() -> Vec<Ev> { let Some(e) = E.as_mut() else { return vec![] }; let d = e.dpy;
+    while (e.l.wl_display_prepare_read)(d) != 0 { (e.l.wl_display_dispatch_pending)(d); } (e.l.wl_display_flush)(d); let mut f = [(e.l.wl_display_get_fd)(d), 1]; if poll(&mut f, 1, 0) > 0 { (e.l.wl_display_read_events)(d); } else { (e.l.wl_display_cancel_read)(d) } (e.l.wl_display_dispatch_pending)(d);
+    if (e.l.wl_display_get_error)(d) != 0 { eprintln!("[janela] conexão Wayland perdida: erro {}", (e.l.wl_display_get_error)(d)); e.ev.push(Ev::Close) }
+    if let Some((k, t)) = e.segura { if e.rep.0 > 0 && Instant::now() >= t { e.segura = Some((k, Instant::now() + Duration::from_millis(1000 / e.rep.0 as u64))); e.tecla_ev(k, true, true) } }
+    std::mem::take(&mut e.ev) }
