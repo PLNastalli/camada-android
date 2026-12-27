@@ -48,6 +48,8 @@
 - **Shader cache:** the driver's cache is kept in `dados/cache-gpu`, so it survives the sandbox and updates.
 - **Input:** the main loop wakes up as soon as the display server sends something.
 - **Links** from the website carry a login ticket. It is discarded, and the session already open here is used.
+- **Joining from a web window:** a game's Servers tab is a Roblox web page. Its Join button asks the app to start the game, with `robloxmobile://`, `/games/start` or a message through the page's bridge. `web.rs` catches the three before WebKit tries to open them as a page, and `links.rs` rebuilds the link with known fields only. It has to come from a Roblox page, a code with odd characters refuses the whole link instead of joining another server, and every other address that isn't a website is ignored. The window closes, the engine is told, and then it gets the link.
+- **Web cache:** scripts and pictures of the web windows are kept in `dados/cache-web`, because the Servers page needs more than 100 files. It is erased when the account signs out or changes. Cookies go through standard input and stay in memory. The rest of what a page stores is erased when its window closes. `dados/web.log` has the time of each step, without parameters, cookies or codes.
 
 ## Protection against executors
 

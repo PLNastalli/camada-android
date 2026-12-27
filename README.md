@@ -55,6 +55,7 @@ You also need your graphics driver's Vulkan package. `camada-android --conferir`
 | Gamepads | Recognised, and events reach the engine (virtual Xbox pad); no physical pad tried |
 | Raw mouse input | Tested on X11 in a virtual display; not yet tried in a game |
 | `roblox://` links | Accepted by the engine; joining a game from a link not yet tried |
+| Joining from a page inside the game (Servers tab, private servers) | Tested with a stand-in of the website; not yet tried with a real account |
 | Interface scaling (HiDPI), full screen, present modes | Scaling and full screen tested on the login screens |
 | Launcher: accounts, settings, game search, recent games | Tested in a virtual display |
 | Overlay (F8), screenshots, recording | Tested on the login screens, on NVIDIA and on software rendering |

@@ -8,11 +8,38 @@ pub fn normal(u: &str) -> Option<String> {
         return (!r.is_empty() && r.len() <= MAX_LINK - "roblox://".len()
             && r.bytes().all(|b| b.is_ascii_graphic())).then(|| format!("roblox://{r}"));
     }
-    let r = u.strip_prefix("roblox-player:")?; let p = decodifica(r.split('+').find_map(|p| p.strip_prefix("placelauncherurl:"))?); let q = p.split_once('?')?.1; let mut o = vec![]; let mut lugar = false;
-    for par in q.split('&').filter(|p| !p.is_empty()) { let (k, v) = par.split_once('=')?; let ok = !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'); if !ok { continue }
-        match k { "placeId" if v.bytes().all(|b| b.is_ascii_digit()) => { lugar = true; o.push(format!("placeId={v}")) } "gameId" => o.push(format!("gameInstanceId={v}")), "linkCode" | "accessCode" => o.push(format!("{k}={v}")), _ => {} } }
-    lugar.then(|| format!("roblox://experiences/start?{}", o.join("&"))).filter(|u| u.len() <= MAX_LINK)
+    let r = u.strip_prefix("roblox-player:")?; let p = decodifica(r.split('+').find_map(|p| p.strip_prefix("placelauncherurl:"))?); partida(p.split_once('?')?.1)
 }
+/// Monta o link de entrada numa partida só com os campos conhecidos. Um campo conhecido com valor estranho recusa o link inteiro: sem o código, a pessoa cairia num servidor público.
+fn partida(q: &str) -> Option<String> {
+    let (mut o, mut lugar, mut pessoa): (Vec<(&str, &str)>, _, _) = (vec![], false, false);
+    for par in q.split('&').filter(|p| !p.is_empty()) { let (k, v) = par.split_once('=')?;
+        let (n, numero) = match k.to_ascii_lowercase().as_str() { "placeid" => ("placeId", true), "userid" => ("userId", true), "referredbyplayerid" => ("referredByPlayerId", true), "gameid" | "gameinstanceid" | "instanceid" => ("gameInstanceId", false), "accesscode" => ("accessCode", false),
+            "linkcode" | "privateserverlinkcode" => ("linkCode", false), "reservedserveraccesscode" => ("reservedServerAccessCode", false), "launchdata" => ("launchData", false), "eventid" => ("eventId", false), "joinattemptid" => ("joinAttemptId", false), "joinattemptorigin" => ("joinAttemptOrigin", false), _ => continue };
+        if v.is_empty() { continue } let ok = if numero { v.bytes().all(|b| b.is_ascii_digit()) } else { v.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~%".contains(&b)) };
+        if !ok || o.iter().any(|x| x.0 == n) { return None } lugar |= n == "placeId"; pessoa |= n == "userId"; o.push((n, v)) }
+    // seguir alguém não tem lugar: o site usa a forma curta, sem "experiences/start"
+    let q = o.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&"); (lugar || pessoa).then(|| if lugar { format!("roblox://experiences/start?{q}") } else { format!("roblox://{q}") }).filter(|u| u.len() <= MAX_LINK)
+}
+/// O link que uma página do Roblox usa para pedir a entrada numa partida, como o aplicativo do Android entende. Qualquer outro endereço devolve None.
+/// Quem chama confere antes que a página é mesmo do Roblox.
+pub fn da_pagina(u: &str) -> Option<String> {
+    if u.len() > MAX_LINK || !u.bytes().all(|b| b.is_ascii_graphic()) { return None } if u.starts_with("roblox-player:") { return normal(u) }
+    if let Some(r) = u.strip_prefix("robloxmobile:").or(u.strip_prefix("roblox:")) { let r = r.trim_start_matches('/');
+        // convites e links de servidor privado do formato novo
+        if let Some(q) = r.strip_prefix("navigation/share_links?") { let v = |k: &str| q.split('&').find_map(|p| p.strip_prefix(k)).filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')); return Some(format!("roblox://navigation/share_links?code={}&type={}", v("code=")?, v("type=")?)) }
+        let q = r.strip_prefix("experiences/start").map(|q| q.trim_start_matches('/').strip_prefix('?').unwrap_or("")).unwrap_or(r); return partida(q.trim_end_matches('/')) }
+    let (host, r) = u.strip_prefix("https://")?.split_once('/')?; let (cam, q) = r.split('#').next()?.split_once('?')?;
+    // o botão "Jogar" da versão de celular passa por um encurtador; o link do aplicativo vai dentro dele
+    if host == "ro.blox.com" { return q.split('&').find_map(|p| p.strip_prefix("af_dp=")).map(decodifica).filter(|d| d.starts_with("roblox")).and_then(|d| da_pagina(&d)) }
+    if !crate::web::permitido(u) { return None } let mut p: Vec<&str> = cam.trim_end_matches('/').split('/').collect(); if p.first().is_some_and(|l| matches!(l.len(), 2 | 5) && *l != "games") { p.remove(0); } // idioma: /pt/games/...
+    match p[..] { ["games", "start"] => partida(q), ["games", l, ..] if !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit()) => { let c = q.split('&').find(|p| p.starts_with("privateServerLinkCode=") && !p.ends_with('='))?; partida(&format!("placeId={l}&{c}")) } _ => None }
+}
+/// O mesmo pedido feito pela ponte da página (Roblox.Hybrid.Game.launchGame). None: a mensagem é outra coisa.
+pub fn da_ponte(t: &str) -> Option<Option<String>> { use crate::web::{json, J}; let j = json(t); if j.get("moduleID").t() != "Game" || j.get("functionName").t() != "launchGame" { return None }
+    let p = j.get("params"); let p = if let J::O(_) = p.get("request") { p.get("request") } else { p }; let mut q = vec![];
+    for k in ["placeId", "userId", "instanceId", "gameInstanceId", "accessCode", "linkCode", "joinAttemptId", "joinAttemptOrigin"] { match p.get(k) { J::T(v) if !v.is_empty() => { if v.contains(['&', '=']) { return Some(None) } q.push(format!("{k}={v}")) } J::N(n) => q.push(format!("{k}={n}")), _ => {} } }
+    Some(partida(&q.join("&"))) }
 fn decodifica(t: &str) -> String { let b = t.as_bytes(); let (mut i, mut o) = (0, vec![]); while i < b.len() { if b[i] == b'%' { if let Some(x) = t.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) { o.push(x); i += 3; continue } } o.push(b[i]); i += 1 } String::from_utf8_lossy(&o).into_owned() }
 fn soquete(dados: &str) -> String { format!("{dados}/camada.sock") }
 static TRAVA: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
@@ -48,6 +75,18 @@ fn apresenta<T: Read + Write>(s: &mut T, id: &str, ini: u64) -> Option<()> { man
     #[test] fn enderecos() { assert_eq!(normal("roblox://placeId=1818").as_deref(), Some("roblox://placeId=1818")); assert_eq!(normal("roblox:/experiences/start?placeId=1").as_deref(), Some("roblox://experiences/start?placeId=1"));
         assert_eq!(normal("roblox-player:1+launchmode:play+gameinfo:SEGREDO+launchtime:1+placelauncherurl:https%3A%2F%2Fassetgame.roblox.com%2Fgame%2FPlaceLauncher.ashx%3Frequest%3DRequestGameJob%26placeId%3D1818%26gameId%3Dab-12%26isPlayTogetherGame%3Dfalse+robloxLocale:pt_br").as_deref(), Some("roblox://experiences/start?placeId=1818&gameInstanceId=ab-12"));
         for u in ["https://x", "roblox://a b", "roblox://a\nb", "roblox-player:1", "roblox-player:1+placelauncherurl:x%3FplaceId%3D1%0a", ""] { assert!(normal(u).is_none(), "{u}") } }
+    #[test] fn botao_entrar_do_site() { let e = |x: &str| Some(format!("roblox://experiences/start?{x}"));
+        for (u, r) in [("robloxmobile://placeID=1818&gameInstanceId=ab-1&accessCode=c-9&joinAttemptId=j-1&joinAttemptOrigin=VipServerListJoin", e("placeId=1818&gameInstanceId=ab-1&accessCode=c-9&joinAttemptId=j-1&joinAttemptOrigin=VipServerListJoin")),
+            ("https://www.roblox.com/games/start?placeId=1818&accessCode=c-9", e("placeId=1818&accessCode=c-9")), ("https://www.roblox.com/pt/games/start?placeid=1", e("placeId=1")), ("https://www.roblox.com/games/1818/Nome?privateServerLinkCode=77", e("placeId=1818&linkCode=77")),
+            ("roblox://experiences/start?placeId=1&launchData=a%2520b", e("placeId=1&launchData=a%2520b")), ("roblox://placeId=1818/", e("placeId=1818")), ("robloxmobile://userId=261&joinAttemptId=j", Some("roblox://userId=261&joinAttemptId=j".into())),
+            ("https://ro.blox.com/Ebh5?pid=x&af_dp=roblox%3A%2F%2Fexperiences%2Fstart%3FplaceId%3D5&af_web_dp=y", e("placeId=5")), ("roblox://navigation/share_links?code=a1&type=Server&x=1", Some("roblox://navigation/share_links?code=a1&type=Server".into())),
+            ("roblox-player:1+launchmode:play+gameinfo:SEGREDO+placelauncherurl:https%3A%2F%2Fa%2Fb%3Frequest%3DRequestPrivateGame%26placeId%3D2%26accessCode%3Dc-9%26linkCode%3D", e("placeId=2&accessCode=c-9"))] { assert_eq!(da_pagina(u), r, "{u}"); if let Some(r) = r { assert_eq!(da_pagina(&r), Some(r.clone())); assert_eq!(normal(&r), Some(r)) } }
+        // nada além de entrar numa partida; e nunca um servidor diferente do pedido
+        for u in ["file:///etc/passwd", "javascript:alert(1)", "intent://x#Intent;scheme=roblox;end", "roblox-studio:1", "roblox://", "roblox://navigation/buy_robux", "roblox://open-external?url=https%3A%2F%2Fx", "robloxmobile://placeID=1&accessCode=a+b", "robloxmobile://placeID=1&placeId=2", "robloxmobile://placeID=x", "roblox://placeId=1\"}", "roblox://placeId=1 ls",
+            "https://www.roblox.com/games/1818/Nome", "https://www.roblox.com/games/1818/x?privateServerLinkCode=", "https://mal.com/games/start?placeId=1", "http://www.roblox.com/games/start?placeId=1", "https://www.roblox.com.mal.com/games/start?placeId=1", "https://ro.blox.com/x?af_dp=https%3A%2F%2Fmal.com%2F", "https://ro.blox.com/x?a=1", "roblox://navigation/share_links?code=a%26b&type=Server"] { assert_eq!(da_pagina(u), None, "{u}") } }
+    #[test] fn ponte_da_pagina() { let p = |r: &str| da_ponte(&format!("{{\"moduleID\":\"Game\",\"functionName\":\"launchGame\",\"params\":{{\"request\":{r}}},\"callbackID\":\"1\"}}"));
+        assert_eq!(p(r#"{"requestType":"RequestPrivateGame","placeId":"1818","accessCode":"c-9","browserTrackerId":"7"}"#), Some(Some("roblox://experiences/start?placeId=1818&accessCode=c-9".into()))); assert_eq!(p(r#"{"placeId":1818,"instanceId":"ab-1"}"#), Some(Some("roblox://experiences/start?placeId=1818&gameInstanceId=ab-1".into())));
+        assert_eq!((p(r#"{"placeId":"1&accessCode=x"}"#), p("{}")), (Some(None), Some(None))); assert_eq!(da_ponte(r#"{"moduleID":"Navigation","functionName":"navigateToFeature","params":{}}"#), None); }
     #[test] fn caminho_longo() { let raiz = std::env::temp_dir().join(format!("camada-c{}", std::process::id())); let d = raiz.join("pasta-comprida-".repeat(12)); std::fs::create_dir_all(&d).unwrap(); let ds = d.to_str().unwrap(); assert!(ds.len() > 150 && !aberto(ds)); let _l = com_soquete(ds, |p| UnixListener::bind(p)).unwrap(); assert!(aberto(ds) && entregar(ds, None)); std::fs::remove_dir_all(raiz).unwrap(); }
     #[test] fn uma_por_pasta() { let d = std::env::temp_dir().join(format!("camada-t{}", std::process::id())); let ds = d.to_str().unwrap(); assert!(travar(ds) && !travar(ds)); let f = TRAVA.load(std::sync::atomic::Ordering::SeqCst); drop(unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(f) }); assert!(travar(ds)); std::fs::remove_dir_all(d).unwrap(); }
     #[test] fn instancia_e_discord() { let d = std::env::temp_dir().join(format!("camada-l{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); let ds = d.to_str().unwrap(); assert!(!entregar(ds, None)); let l = UnixListener::bind(soquete(ds)).unwrap(); assert!(entregar(ds, Some("roblox://placeId=1"))); let mut t = String::new(); l.accept().unwrap().0.read_to_string(&mut t).unwrap(); assert_eq!(t, "roblox://placeId=1"); std::fs::remove_file(soquete(ds)).unwrap(); std::fs::remove_dir(&d).unwrap();

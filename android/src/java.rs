@@ -7,7 +7,7 @@ pub fn versao() -> &'static str { VERSAO.get().map_or("2.750.2046", |v| v) }
 pub struct Dirs { pub data: String, pub files: String, pub cache: String, pub ext: String, pub assets: String }
 pub static DIRS: OnceLock<Dirs> = OnceLock::new();
 /// Pedidos do motor para a thread principal.
-#[derive(Debug)] pub enum Pedido { Iniciar, Encerrar, Teclado(i64, String, bool, crate::janela::Caixa), SemTeclado, CaixaMudou, Web(String, String), WebMuda(Option<String>, Option<String>, Option<bool>), WebJs(String), WebFim, WebSaiu(u32), Sessao, Reiniciar, Fechar, Link(String), Chamar, Permissao(&'static str, Vec<String>) }
+#[derive(Debug)] pub enum Pedido { Iniciar, Encerrar, Teclado(i64, String, bool, crate::janela::Caixa), SemTeclado, CaixaMudou, Web(String, String), WebMuda(Option<String>, Option<String>, Option<bool>), WebJs(String), WebFim, WebSaiu(u32), WebLink(u32, String), Sessao, Reiniciar, Fechar, Link(String), Chamar, Permissao(&'static str, Vec<String>) }
 pub static FILA: Mutex<Option<mpsc::Sender<Pedido>>> = Mutex::new(None);
 pub fn pede(p: Pedido) { if let Some(f) = &*FILA.lock().unwrap() { let _ = f.send(p); } }
 static UNK: Mutex<Option<std::collections::BTreeSet<String>>> = Mutex::new(None);

@@ -146,6 +146,8 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
             Pedido::Web(u, t) => web::abrir(&u, &t), Pedido::WebMuda(u, t, v) => web::mudar(u, t, v), Pedido::WebFim => web::fechar(), Pedido::Sessao => web::salvar(),
             Pedido::WebJs(t) => { n!(&format!("{WV}.signalJavascriptCallback"), class(WV); s(&t) => R; ()); }
             Pedido::WebSaiu(id) => if web::saiu_janela(id) { eprintln!("[web] janela fechada pelo usuário"); bus::publicar(&wv("getProtocolName"), &wv("getHandleWindowCloseId"), "{}") },
+            // como no Android: a janela web fecha, o motor fica sabendo, e só então recebe o link
+            Pedido::WebLink(id, u) => if web::e_atual(id) { web::fechar(); bus::publicar(&wv("getProtocolName"), &wv("getHandleWindowCloseId"), "{}"); link = Some(u); janela::chamar() },
             Pedido::Chamar => janela::chamar(), Pedido::Link(u) => { link = Some(u); janela::chamar() } Pedido::Permissao(m, p) => { println!("[permissões] {m} {p:?}"); bus::resposta("PermissionsProtocol", m, &web::permissao(m, &p)) }
             Pedido::Encerrar => { encerrar(act, h, &d.files); web::fechar(); web::salvar(); cedo(boa, &d.data); println!("[7] fechado pelo launcher"); return }
             Pedido::Fechar => { web::fechar(); web::salvar(); return } Pedido::Reiniciar => {} } }
