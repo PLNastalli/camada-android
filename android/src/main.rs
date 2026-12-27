@@ -1,5 +1,5 @@
 #![allow(static_mut_refs)]
-mod ajustes; mod android; mod app; mod bionic; mod c; mod captura; mod chaveiro; mod controle; mod egl; mod elf; mod integra; mod janela; mod java; mod jni; mod jogo; mod links; mod pacote; mod painel; mod plugins; mod quadro; mod sandbox; mod sles; mod vulkan; mod wayland; mod web;
+mod ajustes; mod android; mod app; mod bionic; mod c; mod captura; mod chaveiro; mod controle; mod egl; mod elf; mod fps; mod integra; mod janela; mod java; mod jni; mod jogo; mod links; mod pacote; mod painel; mod plugins; mod quadro; mod sandbox; mod sles; mod vulkan; mod wayland; mod web;
 pub fn verbose() -> bool { static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var_os("CAMADA_LOG").is_some()) }
 use c::*;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};

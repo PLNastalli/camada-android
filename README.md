@@ -73,7 +73,7 @@ CI also checks that the program finds its libraries on Ubuntu, Debian, Fedora an
 
 **Known limits**
 
-- The frame rate stays at 60 FPS. With 240 Hz reported and 240 FPS requested, the engine still stops at 60 in both Vulkan and OpenGL. Going further would mean changing the engine's memory or internal flags, which this project doesn't do.
+- Experimental frame target in the launcher's performance settings. Choose Game (Jogo) or set `CAMADA_FPS=0` to disable. The default is 240. After the first frame and on settings refresh, the runtime requests GoogleAndroidApp settings from Roblox via curl, decompresses with libzstd.so.1 and sets only `DFIntTaskSchedulerTargetFps` through nativeInitClientSettings. Inspired by [Cordial](https://github.com/luohoa97/cordial). The Android client may still cap at 60. Restart and check actual FPS with F8.
 - No ARM64: the loader is x86-64 only, and there is no ARM hardware to test on. No HDR: the Android engine draws in SDR.
 - No camera, video or purchases. The refresh rate is read once, at startup, from one monitor.
 - The text cursor always stays at the end of the field.

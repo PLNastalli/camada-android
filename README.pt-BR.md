@@ -33,7 +33,8 @@ Os pacotes de cada distribuição estão no [README em inglês](README.md#instal
 - **Novo, falta testar no uso real:** voltar ao jogo quando a internet cai, menos FPS em segundo plano, sessão cifrada no chaveiro (desligada por padrão), importação e Steam.
 - **Testado só de forma simulada:** microfone, controle, mouse bruto, links `roblox://` e presença no Discord.
 - **Nunca testado de verdade:** tela de toque, G-Sync/FreeSync, placas AMD e Intel.
-- **Não tem:** ARM64, HDR, câmera, vídeo e compras. O limite continua em 60 FPS.
+- **Não tem:** ARM64, HDR, câmera, vídeo e compras.
+- **Taxa de quadros máxima (FPS)** em Desempenho no launcher. A meta experimental é 240 por padrão. Selecione Jogo ou use `CAMADA_FPS=0` para desativar. Reinicie o jogo e confira com F8. O cliente ainda pode ficar em 60 FPS. Após o primeiro quadro e nas atualizações de configurações, a camada baixa o documento GoogleAndroidApp do Roblox via curl, descompacta com libzstd.so.1 e solicita a meta via `DFIntTaskSchedulerTargetFps`, seguindo a abordagem do [Cordial](https://github.com/luohoa97/cordial).
 
 Não contorna anti-cheat, Play Integrity nem atestado de aparelho, e contribuições nesse sentido não serão aceitas.
 

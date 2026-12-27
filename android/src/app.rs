@@ -14,12 +14,6 @@ macro_rules! n { ($c:expr, $this:expr; $($a:expr => $t:ty),* ; $r:ty) => {{ if c
 const NS: &str = "com/roblox/engine/jni/NativeSettingsInterface";
 unsafe fn set(m: &str, a: &[&str]) { let c = format!("{NS}.{m}"); match a.len() { 1 => { n!(&c, class(NS); s(a[0]) => R; ()); } _ => { n!(&c, class(NS); s(a[0]) => R, s(a[1]) => R; ()); } } }
 const GA: &str = "com/google/androidgamesdk/GameActivity";
-/// Opção "taxa máxima de quadros" do Roblox: troca só o padrão (-1) por 240, o maior valor que ele oferece no PC. Uma escolha feita no menu do jogo é mantida.
-fn soltar_fps(files: &str) {
-    let p = format!("{files}/appData/GlobalBasicSettings_13.xml"); let Ok(t) = std::fs::read_to_string(&p) else { return };
-    let n = t.replacen("<int name=\"FramerateCap\">-1</int>", "<int name=\"FramerateCap\">240</int>", 1);
-    if n != t { let tmp = format!("{p}.novo"); if std::fs::write(&tmp, n).and_then(|_| std::fs::rename(&tmp, &p)).is_ok() { println!("[5] limite de FPS do Roblox: 240") } }
-}
 /// O motor só grava as opções do menu (volume, sensibilidade, gráficos) quando a partida é encerrada. Fechar a janela no meio dela sai da partida primeiro e espera a gravação.
 unsafe fn encerrar(act: R, h: i64, files: &str) { if crate::jogo::jogando() { let p = format!("{files}/appData/GlobalBasicSettings_13.xml"); let q = || std::fs::metadata(&p).and_then(|m| m.modified()).ok(); let antes = q(); let t = std::time::Instant::now();
         n!(&format!("{GL}.nativeAppBridgeV2LeaveGame"), class(GL); ; ()); while q() == antes && t.elapsed().as_millis() < 3000 { android::poll_once(20, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()); }
@@ -87,7 +81,8 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
     // MainGameActivity.onCreate
     let mg = "com/roblox/client/startup/MainGameActivity";
     n!(&format!("{mg}.nativeSetAssetPath"), class(mg); s(&d.assets) => R; ());
-    soltar_fps(&d.files); perfil_grafico(&d);
+    let mut meta = crate::fps::Meta::nova();
+    perfil_grafico(&d);
     n!(&format!("{mg}.nativeEnableVersionBFlagCache"), class(mg); 0 => u8; ());
     let h = n!(&format!("{GA}.initializeNativeCode"), act; s(&d.files) => R, s(&d.data) => R, s(&d.ext) => R, am => R, 0 => R, config() => R; i64).unwrap_or(0);
     println!("[5] GameActivity iniciada: {h:#x}"); if h == 0 { return }
@@ -124,6 +119,21 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
         if segundos.is_some_and(|s| t0.elapsed().as_secs() >= s) { encerrar(act, h, &d.files); web::fechar(); web::salvar(); println!("[7] tempo de teste encerrado; {:.0} FPS nos últimos segundos", (crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst) - marca.0) as f32 / marca.1.elapsed().as_secs_f32()); return }
         // --testar-captura: uma imagem e um vídeo curto, sem ninguém no teclado
         if ensaio > 0 && pronto { let s = t0.elapsed().as_secs(); match ensaio { 1 if s >= 14 => { ensaio = 2; crate::captura::foto(); crate::captura::alternar_gravacao() } 2 if s >= 20 => { ensaio = 0; crate::captura::alternar_gravacao() } _ => {} } }
+        if pronto {
+            if let Some(alvo) = meta.as_mut() {
+                if let Some(doc) = alvo.receber() {
+                    let resultado = n!(&format!("{GL}.nativeInitClientSettings"), class(GL);
+                        s(&doc) => R, s("") => R, s("") => R; c_int);
+                    match resultado {
+                        Some(0) => println!("[fps] meta solicitada: {} FPS (F8 para medir)", alvo.fps),
+                        _ => {
+                            eprintln!("[fps] nativeInitClientSettings: {resultado:?}; mantendo o controle do jogo");
+                            meta = None;
+                        }
+                    }
+                }
+            }
+        }
         if pronto && salvo.elapsed().as_secs() >= 30 { salvo = std::time::Instant::now(); web::salvar(); crate::jogo::salvar() }
         while let Ok(p) = rx.try_recv() { match p {
             Pedido::Teclado(id, t, manual, c) => { if crate::verbose() { eprintln!("[camada] campo de texto ativo") } janela::editar(None, ""); janela::editar(Some(&c), &t); caixa = Some((id, t, manual, c)) } Pedido::SemTeclado => { caixa = None; janela::editar(None, "") } Pedido::CaixaMudou => caixa_velha = true,

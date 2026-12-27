@@ -10,7 +10,7 @@ pub fn entender(m: &str) -> Option<Aviso> { if !m.contains("[FLog::") { return N
     if let Some(r) = m.split_once("! Joining game '").and_then(|x| x.1.split_once("' place ")) { return r.1.split(' ').next()?.parse().ok().map(Aviso::Entrou) }
     if m.contains("Lost connection with reason") || m.contains("ID_CONNECTION_LOST") || m.contains("[FLog::Network] Connection lost") { return Some(Aviso::Caiu) }
     if m.contains("Sending disconnect with reason") { return Some(Aviso::Saiu) } None }
-pub fn registro(m: &str) { let Some(a) = entender(m) else { return }; let mut g = E.lock().unwrap(); let e = g.get_or_insert_default();
+pub fn registro(m: &str) { crate::fps::registro(m); let Some(a) = entender(m) else { return }; let mut g = E.lock().unwrap(); let e = g.get_or_insert_default();
     match a { Aviso::Entrou(l) => { anotar(e, true); e.lugar = Some((l, Instant::now())); e.caiu = None; *ENTROU.lock().unwrap() = Some(Instant::now()); drop(g); anotar_lugar(l, 0) } Aviso::Caiu => if e.lugar.is_some() && e.caiu.is_none() { e.caiu = Some(Instant::now()) },
         // o motor também manda isto logo depois de perder a conexão
         Aviso::Saiu => if e.caiu.is_none() { anotar(e, true) } } }
