@@ -67,13 +67,13 @@ The goal is that the official build runs the original Roblox and nothing else. I
 - **Proof of the signature.** An APK v2 signature covers the file in pieces of 1 MiB. Installing keeps, next to the engine, the signed block, the list of piece checksums and the APK's index (about 1 MB) instead of the 240 MB APK. At every start the certificate, the signature and every piece of the engine are checked again, first before the sandbox, where a bad copy is downloaded again, and then in the game's process right before loading. The other files are checked by size and CRC-32 from the signed index: that finds changed or damaged files, but a CRC is not a cryptographic checksum. If a future APK brings the engine compressed, it is checked the same way.
 - **Environment.** Variables that make the loader, Vulkan, OpenGL, GTK or OpenSSL open code only keep what is in system folders. If something was already loaded, the program starts itself again without it. Before the engine is loaded, a library from anywhere else stops the start.
 - **Process.** The game's process is marked as not dumpable, as Android does with store apps. That fully applies without the sandbox and to programs inside it. Linux gives the user who created a sandbox more rights over what runs in it, so from outside it is only partial. Crash reports are written by the program itself and don't depend on it.
-- **Releases.** `conferir-protecao.sh` runs the finished program the way an executor would, in the build and again right before publishing. If anything gets in, there is no release.
+- **Releases.** `check-protection.sh` runs the finished program the way an executor would, in the build and again right before publishing. If anything gets in, there is no release.
 
 What it doesn't do: it can't stop a modified copy of this code, an administrator, or every debugging tool of the same user, it doesn't look at other programs, and it never touches Roblox's own anti-cheat.
 
 ## Tests
 
-`./compilar.sh testar` runs the unit tests. Extra ones:
+`./build.sh test` runs the unit tests. Extra ones:
 
 - `CAMADA_TESTE_TELA=1` tests raw mouse input and rebuilding the Vulkan device. It needs an X11 display, such as Xvfb, and a Vulkan driver, such as Mesa's lavapipe.
 - `CAMADA_TESTE_IME=text` opens a window with a text box and waits for an input method to produce that text. It was used with fcitx5 and Pinyin, under Sway (headless, with `wtype`) and under Xvfb (with `xdotool`).

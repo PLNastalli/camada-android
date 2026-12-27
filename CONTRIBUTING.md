@@ -1,12 +1,12 @@
 # Contributing
 
-Issues and pull requests are welcome in English or Portuguese.
+Issues and pull requests are welcome in English or Portuguese. Comments, messages and test names in the code are in English.
 
-**Reporting a problem.** Include your distribution, graphics card, X11 or Wayland, and the output of `camada-android --conferir` and `camada-android --relatorio`. Never attach the `dados` folder, and read a `CAMADA_LOG=1` log before posting it: it can contain personal data.
+**Reporting a problem.** Include your distribution, graphics card, X11 or Wayland, and the output of `camada-android --check` and `camada-android --report`. Never attach the `dados` folder, and read a `CAMADA_LOG=1` log before posting it: it can contain personal data.
 
 **Most useful right now:** testing on AMD and Intel graphics, physical gamepads, voice chat, and long game sessions.
 
-**Pull requests.** Run `./compilar.sh testar` first and say what you tested by hand. Don't add Roblox files or new dependencies.
+**Pull requests.** Run `./build.sh test` first and say what you tested by hand. Don't add Roblox files or new dependencies.
 
 **Not accepted:** the only purpose of this project is compatibility with Linux. Issues, pull requests and questions about any of these are closed:
 

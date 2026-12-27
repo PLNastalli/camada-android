@@ -6,7 +6,7 @@
 
 **Runs the official Roblox Android app on x86-64 Linux. No emulator, no Android system, no Wine.**
 
-[![build](https://github.com/PLNastalli/camada-android/actions/workflows/compilar.yml/badge.svg)](https://github.com/PLNastalli/camada-android/actions/workflows/compilar.yml)
+[![build](https://github.com/PLNastalli/camada-android/actions/workflows/build.yml/badge.svg)](https://github.com/PLNastalli/camada-android/actions/workflows/build.yml)
 [![release](https://img.shields.io/github/v/release/PLNastalli/camada-android)](https://github.com/PLNastalli/camada-android/releases/latest)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -24,11 +24,11 @@ Roblox ships an x86-64 build of its Android app. camada-android ("Android layer"
 ## Install
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/PLNastalli/camada-android/main/instalar.sh
-bash instalar.sh
+curl -fsSL https://raw.githubusercontent.com/PLNastalli/camada-android/main/install.sh -o camada-install.sh
+bash camada-install.sh
 ```
 
-Then open **Roblox (camada-android)** from your application menu. It opens the launcher (in Portuguese); the first time you press **Jogar** (Play), it downloads Roblox (about 240 MB).
+Then open **Roblox (camada-android)** from your application menu. It opens the launcher; the first time you press **Play**, it downloads Roblox (about 240 MB).
 
 An AppImage and a Flatpak bundle are on the [releases page](https://github.com/PLNastalli/camada-android/releases/latest). The AppImage still uses your system's libraries.
 
@@ -38,13 +38,15 @@ An AppImage and a Flatpak bundle are on the [releases page](https://github.com/P
 | Fedora | `sudo dnf install curl openssl bubblewrap webkit2gtk4.1 pulseaudio-libs libXrandr libXi libglvnd-egl libglvnd-gles vulkan-loader libwayland-egl libwayland-cursor libxkbcommon-x11 fontconfig freetype` |
 | Arch | `sudo pacman -S curl openssl bubblewrap webkit2gtk-4.1 libpulse libxrandr libxi libglvnd vulkan-icd-loader wayland libxkbcommon-x11 fontconfig freetype2` |
 
-You also need your graphics driver's Vulkan package. `camada-android --conferir` tells you what is missing.
+You also need your graphics driver's Vulkan package. `camada-android --check` tells you what is missing.
 
 | Command | Effect |
 |---|---|
-| `bash instalar.sh --links` | open `roblox://` links and the website's Play button here |
-| `bash instalar.sh --voltar` | go back to the previously installed camada-android |
-| `bash instalar.sh --remover` | uninstall, keeping Roblox and your session |
+| `bash camada-install.sh --links` | open `roblox://` links and the website's Play button here |
+| `bash camada-install.sh --rollback` | go back to the previously installed camada-android |
+| `bash camada-install.sh --remove` | uninstall, keeping Roblox and your session |
+
+The installer used to be called `instalar.sh`. That address and its options (`--compilar`, `--voltar`, `--remover`) still work.
 
 ## Status
 
@@ -80,7 +82,7 @@ CI also checks that the program finds its libraries on Ubuntu, Debian, Fedora an
 
 **Known limits**
 
-- Experimental frame target in the launcher's performance settings. Choose Game (Jogo) or set `CAMADA_FPS=0` to disable. The default is 240. After the first frame and on settings refresh, the runtime requests GoogleAndroidApp settings from Roblox via curl, decompresses with libzstd.so.1 and sets only `DFIntTaskSchedulerTargetFps` through nativeInitClientSettings. Inspired by [Cordial](https://github.com/luohoa97/cordial). The Android client may still cap at 60. Restart and check actual FPS with F8.
+- Experimental frame target in the launcher's performance settings. Choose Game or set `CAMADA_FPS=0` to disable. The default is 240. After the first frame and on settings refresh, the runtime requests GoogleAndroidApp settings from Roblox via curl, decompresses with libzstd.so.1 and sets only `DFIntTaskSchedulerTargetFps` through nativeInitClientSettings. Inspired by [Cordial](https://github.com/luohoa97/cordial). The Android client may still cap at 60. Restart and check actual FPS with F8.
 - No ARM64: the loader is x86-64 only, and there is no ARM hardware to test on. No HDR: the Android engine draws in SDR.
 - No VR: Roblox only ships it in its Quest app, and the phone app this project runs never creates a VR device. No camera or face tracking. The refresh rate is read once, at startup, from one monitor.
 - The text cursor always stays at the end of the field.
@@ -96,7 +98,7 @@ This project doesn't support script executors, injectors or cheats of any kind, 
 - **No outside code:** libraries that weren't installed by the system are kept out of the program. MangoHud, GameMode and OBS installed by your distribution keep working. Steam's overlay, which lives in your home folder, doesn't load.
 - **A closed process:** the game's process is marked as closed to other programs, as Android does with store apps, and leaves no memory dumps.
 
-There is no option to turn this off, and every release has to pass a test of it (`conferir-protecao.sh`) before it is published. It doesn't touch Roblox or its anti-cheat, doesn't look at your other programs and sends nothing.
+There is no option to turn this off, and every release has to pass a test of it (`check-protection.sh`) before it is published. It doesn't touch Roblox or its anti-cheat, doesn't look at your other programs and sends nothing.
 
 This has limits. The code is open, so a modified copy can remove these checks, and someone who controls the computer, as its administrator or with debugging tools, can get around them. Such copies are not this project. See [SECURITY.md](SECURITY.md) for the full policy.
 
@@ -110,17 +112,17 @@ camada-android --apk=base.apk --apk=split_config.x86_64.apk
 
 Copies of Roblox installed before camada-android 0.3.13 don't have the proof of the signature, so Roblox is downloaded once more (about 240 MB) the first time you open the game.
 
-New versions are checked once a day, or once an hour while Roblox is older than 2.750 or after a check that failed, because on a 16 GB card those versions left only 64 MB for textures. The previous one is kept: if a new version fails to run for 10 seconds in two launches, the old one comes back and the launcher says so. Closing the window yourself early doesn't count. You can also go back with `--voltar-versao`.
+New versions are checked once a day, or once an hour while Roblox is older than 2.750 or after a check that failed, because on a 16 GB card those versions left only 64 MB for textures. The previous one is kept: if a new version fails to run for 10 seconds in two launches, the old one comes back and the launcher says so. Closing the window yourself early doesn't count. You can also go back with `--rollback`.
 
 ## Your data and the sandbox
 
 Everything is in `~/.local/share/camada-android`: Roblox in `roblox/`, your session in `dados/`. **Never share `dados/`**, because `dados/cookies` gives access to your account.
 
-Roblox runs under [bubblewrap](https://github.com/containers/bubblewrap): it can't see your home folder, other processes or D-Bus, and can only write to `dados/` and its own screenshots folder. It can still use the network, the graphics card, sound, the microphone and input devices. On X11, any program can also watch the others' windows and keys; native Wayland avoids that. Check it with `--testar-sandbox`. Of your terminal's environment variables, it only sees the ones for graphics, sound, language and this program. Without a working bubblewrap it runs unprotected, and the launcher says so on its first screen.
+Roblox runs under [bubblewrap](https://github.com/containers/bubblewrap): it can't see your home folder, other processes or D-Bus, and can only write to `dados/` and its own screenshots folder. It can still use the network, the graphics card, sound, the microphone and input devices. On X11, any program can also watch the others' windows and keys; native Wayland avoids that. Check it with `--test-sandbox`. Of your terminal's environment variables, it only sees the ones for graphics, sound, language and this program. Without a working bubblewrap it runs unprotected, and the launcher says so on its first screen.
 
 On native Wayland the X server is out of reach too. Part of that needs Linux 6.12 or newer: on older kernels, a program inside the sandbox can still try to connect to the X server, which may or may not ask it for a key.
 
-Crash reports stay on your computer, in `dados/falhas`, and nothing is sent. `--relatorio` prints the latest one, to paste into an issue.
+Crash reports stay on your computer, in `dados/falhas`, and nothing is sent. `--report` prints the latest one, to paste into an issue.
 
 ### Ubuntu 24.04 and the sandbox
 
@@ -132,7 +134,7 @@ sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d
 sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 ```
 
-Then run `camada-android --isolamento`: it prints `ok` when the sandbox works.
+Then run `camada-android --sandbox-status`: it prints `ok` when the sandbox works.
 
 ## Launcher
 
@@ -147,7 +149,7 @@ Everything below can be set in the launcher, without a terminal:
 
 To show game names, pictures and search results, the launcher asks Roblox's public web services, without sending your session. It also asks GitHub whether there is a new version.
 
-**Updates:** when the launcher opens, it downloads a newer published version in the background, checks its signature, its SHA-256 and that it runs, and swaps it in. A version that isn't signed yet waits. It never swaps while Roblox is open, and a failed download changes nothing. In the settings you can choose to only be told, or not to check at all. After `bash instalar.sh --voltar`, the version you left doesn't come back by itself. To update the Flatpak, download the new `camada-android.flatpak` and open it: it installs over the old one. The Flatpak and copies not installed by `instalar.sh` only show a notice, and starting the game without the launcher doesn't update.
+**Updates:** when the launcher opens, it downloads a newer published version in the background, checks its signature, its SHA-256 and that it runs, and swaps it in. A version that isn't signed yet waits. It never swaps while Roblox is open, and a failed download changes nothing. In the settings you can choose to only be told, or not to check at all. After `bash camada-install.sh --rollback`, the version you left doesn't come back by itself. To update the Flatpak, download the new `camada-android.flatpak` and open it: it installs over the old one. The Flatpak and copies not installed by the installer only show a notice, and starting the game without the launcher doesn't update.
 
 | Key | In the game |
 |---|---|
@@ -162,10 +164,10 @@ Screenshots and recordings go to `camada-android` in your Pictures folder. If th
 ## Several accounts
 
 ```sh
-camada-android --perfil=second
+camada-android --profile=second
 ```
 
-Each profile has its own login and data, and different profiles can be open at the same time. `--perfis` lists them.
+Each profile has its own login and data, and different profiles can be open at the same time. `--profiles` lists them.
 
 ## Plugins
 
@@ -173,38 +175,38 @@ A plugin is a separate program that receives notices, one JSON line at a time. I
 
 ## Options
 
-`camada-android` opens the launcher, and `camada-android --jogar` starts Roblox directly. `camada-android --ajuda` lists every option (in Portuguese). Environment variables, which take priority over the launcher's settings:
+`camada-android` opens the launcher, and `camada-android --play` starts Roblox directly. `camada-android --help` lists every option. The Portuguese names that options and variables had before 0.3.19 (`--jogar`, `CAMADA_GRAFICOS`...) still work. Environment variables, which take priority over the launcher's settings:
 
 | Variable | Effect |
 |---|---|
-| `CAMADA_GRAFICOS=opengl` | use OpenGL ES instead of Vulkan |
-| `CAMADA_JANELA=x11` | use X11/XWayland instead of native Wayland |
-| `CAMADA_APRESENTACAO=…` | Vulkan present mode: `mailbox`, `immediate`, `fifo` or `fifo-relaxed` |
+| `CAMADA_GRAPHICS=opengl` | use OpenGL ES instead of Vulkan |
+| `CAMADA_WINDOW=x11` | use X11/XWayland instead of native Wayland |
+| `CAMADA_PRESENT_MODE=…` | Vulkan present mode: `mailbox`, `immediate`, `fifo` or `fifo-relaxed` |
 | `CAMADA_VSYNC=1` | turn vsync on (`fifo`) |
-| `CAMADA_ESCALA=1.5` | interface scale, instead of the desktop's |
+| `CAMADA_SCALE=1.5` | interface scale, instead of the desktop's |
 | `CAMADA_GAMEMODE=0` | don't ask for Feral GameMode |
-| `CAMADA_GPU=name`, `CAMADA_MONITOR=name` | as listed by `--gpus` and `--monitores` |
-| `CAMADA_PERFIL_GRAFICO=…` | `desempenho`, `equilibrado` or `qualidade` |
-| `CAMADA_FPS_FUNDO=15` | frame rate after 3 s in the background (default 30); `0` doesn't limit it |
-| `CAMADA_RECONECTAR=0` | don't rejoin after an internet drop |
-| `CAMADA_CHAVEIRO=1` | encrypt the session with the system keyring |
-| `CAMADA_MEDIDOR=1` | start with the overlay on |
-| `CAMADA_CAPTURAS=folder` | where screenshots and recordings go |
-| `CAMADA_GRAVADOR=libx264` | record with this ffmpeg encoder instead of the automatic choice |
+| `CAMADA_GPU=name`, `CAMADA_MONITOR=name` | as listed by `--gpus` and `--monitors` |
+| `CAMADA_GRAPHICS_PROFILE=…` | `performance`, `balanced` or `quality` |
+| `CAMADA_BACKGROUND_FPS=15` | frame rate after 3 s in the background (default 30); `0` doesn't limit it |
+| `CAMADA_RECONNECT=0` | don't rejoin after an internet drop |
+| `CAMADA_KEYRING=1` | encrypt the session with the system keyring |
+| `CAMADA_OVERLAY=1` | start with the overlay on |
+| `CAMADA_CAPTURES=folder` | where screenshots and recordings go |
+| `CAMADA_ENCODER=libx264` | record with this ffmpeg encoder instead of the automatic choice |
 | `CAMADA_HZ=144` | report another refresh rate |
-| `CAMADA_MOUSE_BRUTO=0` | keep the system's mouse acceleration in the camera |
-| `CAMADA_MICROFONE=0` | the game only gets silence |
-| `CAMADA_SAIDA=name`, `CAMADA_ENTRADA=name` | sound output and microphone, as listed by `--sons` |
-| `CAMADA_VIBRACAO=0` | no controller vibration |
-| `CAMADA_MOVIMENTO=1` | give the game the motion sensor (experimental) |
+| `CAMADA_RAW_MOUSE=0` | keep the system's mouse acceleration in the camera |
+| `CAMADA_MICROPHONE=0` | the game only gets silence |
+| `CAMADA_SOUND_OUTPUT=name`, `CAMADA_SOUND_INPUT=name` | sound output and microphone, as listed by `--sounds` |
+| `CAMADA_VIBRATION=0` | no controller vibration |
+| `CAMADA_MOTION=1` | give the game the motion sensor (experimental) |
 | `CAMADA_IME=0` | no input method in text boxes |
-| `CAMADA_AVISOS=0` | no system notices |
+| `CAMADA_NOTICES=0` | no system notices |
 | `CAMADA_VIDEO=0` | don't offer video decoding and encoding to Roblox |
 | `CAMADA_AUDIO=audiotrack` | old sound output, playback only (no microphone) |
-| `CAMADA_MUDO=1` | no sound |
+| `CAMADA_MUTE=1` | no sound |
 | `CAMADA_DISCORD_ID=…` | show "playing" on Discord, using your own Discord application ID |
-| `CAMADA_SEM_ATUALIZAR=1` | don't check for new Roblox versions |
-| `CAMADA_DADOS=folder` | another data folder |
+| `CAMADA_NO_UPDATE=1` | don't check for new Roblox versions |
+| `CAMADA_DATA=folder` | another data folder |
 | `CAMADA_LOG=1` | detailed log (may contain personal data) |
 
 ## Build
@@ -212,14 +214,14 @@ A plugin is a separate program that receives notices, one JSON line at a time. I
 You only need Rust from [rustup](https://rustup.rs); no gcc.
 
 ```sh
-./compilar.sh            # build the engine
-./compilar-launcher.sh   # build the launcher (GPUI, about 400 crates)
-./compilar.sh testar     # tests
-./rodar.sh               # run
-./instalar.sh --compilar # build and install
+./build.sh               # build the engine
+./build-launcher.sh      # build the launcher (GPUI, about 400 crates)
+./build.sh test          # tests
+./run.sh                 # run
+./install.sh --build     # build and install
 ```
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it works and [CONTRIBUTING.md](CONTRIBUTING.md) how to help. The engine only opens the Roblox installed by `--instalar` or `--apk=`, in builds of your own too. The code and its comments are in Portuguese.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it works and [CONTRIBUTING.md](CONTRIBUTING.md) how to help. The engine only opens the Roblox installed by `--install` or `--apk=`, in builds of your own too. Comments and messages are in English; the names of modules, functions and saved settings are still in Portuguese.
 
 ## Similar projects
 
@@ -231,8 +233,8 @@ You only need Rust from [rustup](https://rustup.rs); no gcc.
 | [Vinegar](https://github.com/vinegarhq/vinegar) | Roblox Studio through Wine |
 | [Waydroid](https://waydro.id) | a whole Android system in a container |
 
-If you just want to play, try Sober or Cordial first. There are no published benchmarks against them yet. `./medir.sh` measures the CPU, memory and video memory of whichever clients you have open.
+If you just want to play, try Sober or Cordial first. There are no published benchmarks against them yet. `./measure.sh` measures the CPU, memory and video memory of whichever clients you have open.
 
 ## License
 
-[MIT](LICENSE), for the code in this repository only. The launcher's dependencies have their own licenses, listed in [launcher/TERCEIROS.txt](launcher/TERCEIROS.txt). Roblox is a trademark of Roblox Corporation.
+[MIT](LICENSE), for the code in this repository only. The launcher's dependencies have their own licenses, listed in [launcher/THIRD-PARTY.txt](launcher/THIRD-PARTY.txt). Roblox is a trademark of Roblox Corporation.
