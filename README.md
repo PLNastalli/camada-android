@@ -69,7 +69,7 @@ The installer used to be called `instalar.sh`. That address and its options (`--
 | Encrypted session (off by default) | Tested against a simulated keyring only |
 | Importing from Sober/Cordial, Steam shortcut | Tested with sample files only |
 | Gallery of screenshots and recordings, system notices, copying and sharing links | Tested in a virtual display and against a test notification service. Drag a capture out of the launcher to share it (Wayland) |
-| Videos inside games and Roblox's own clip recording | H.264, H.265 and AAC go through the system's `ffmpeg`, tested there and back. Not yet seen inside Roblox |
+| Videos inside games and Roblox's own clip recording | H.264, H.265 and AAC go through the system's `ffmpeg`, tested there and back. Clips are drawn on an off-screen Vulkan surface (`VK_EXT_headless_surface`), tested on NVIDIA with NVK and on software rendering. Recording a clip works inside Roblox; videos inside games not yet seen |
 | Buying Robux | There is no Google store here and none is imitated: the button opens Roblox's own page in your browser, and the game is told that nothing was bought |
 | Several accounts at once, plugins, GameMode | Tested with two instances side by side |
 | Touchscreen: several fingers, tap, long press, pan, pinch and rotate | Implemented on Wayland and X11, never tried on a real screen |

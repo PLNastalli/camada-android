@@ -3,15 +3,15 @@
 use crate::{c::*, captura, painel};
 use std::sync::{atomic::{AtomicU32, Ordering::SeqCst}, Mutex};
 type U = u32; type H = u64;
-#[repr(C)] struct Pres { t: U, next: P, nw: U, w: *const H, ns: U, sw: *const H, idx: *const U, res: P }
-#[repr(C)] struct Barreira { t: U, next: P, a0: U, a1: U, l0: U, l1: U, q0: U, q1: U, img: H, sub: [U; 5] }
-#[repr(C)] struct Copia { off: H, linha: U, alt: U, sub: [U; 4], pos: [i32; 3], ext: [U; 3] }
-#[repr(C)] struct Envio { t: U, next: P, nw: U, w: *const H, est: *const U, nc: U, c: *const usize, ns: U, s: *const H }
-#[repr(C)] struct Info2 { t: U, next: P, a: U, b: U }
-#[repr(C)] struct InfoCmd { t: U, next: P, pool: H, nivel: U, n: U }
+#[repr(C)] pub struct Pres { pub t: U, pub next: P, pub nw: U, pub w: *const H, pub ns: U, pub sw: *const H, pub idx: *const U, pub res: P }
+#[repr(C)] pub struct Barreira { pub t: U, pub next: P, pub a0: U, pub a1: U, pub l0: U, pub l1: U, pub q0: U, pub q1: U, pub img: H, pub sub: [U; 5] }
+#[repr(C)] pub struct Copia { pub off: H, pub linha: U, pub alt: U, pub sub: [U; 4], pub pos: [i32; 3], pub ext: [U; 3] }
+#[repr(C)] pub struct Envio { pub t: U, pub next: P, pub nw: U, pub w: *const H, pub est: *const U, pub nc: U, pub c: *const usize, pub ns: U, pub s: *const H }
+#[repr(C)] pub struct Info2 { pub t: U, pub next: P, pub a: U, pub b: U }
+#[repr(C)] pub struct InfoCmd { pub t: U, pub next: P, pub pool: H, pub nivel: U, pub n: U }
 #[repr(C)] struct InfoBuf { t: U, next: P, flags: U, tam: H, uso: U, modo: U, nq: U, q: P }
 #[repr(C)] struct InfoMem { t: U, next: P, tam: H, tipo: U }
-struct Buf { b: H, m: H, p: usize, tam: usize }
+pub struct Buf { pub b: H, m: H, pub p: usize, tam: usize }
 struct Vaga { cmd: usize, cerca: H, sem: H, poe: Option<Buf>, ver: H, tira: Option<Buf>, pend: Option<(bool, bool)> }
 struct Cad { dev: usize, sw: H, imgs: Vec<H>, w: U, h: U, bgr: bool, pool: H, v: Vec<Vaga> }
 static C: Mutex<Option<Cad>> = Mutex::new(None);
@@ -20,6 +20,8 @@ static FILAS: Mutex<Vec<(usize, U, usize)>> = Mutex::new(vec![]);
 pub fn fila(q: usize, f: U, d: usize) { let mut v = FILAS.lock().unwrap(); v.retain(|x| x.0 != q); v.push((q, f, d)) }
 /// A queue's device.
 pub fn dono(q: usize) -> Option<usize> { FILAS.lock().unwrap().iter().find(|x| x.0 == q).map(|x| x.2) }
+/// A queue's family.
+pub fn familia(q: usize) -> Option<U> { FILAS.lock().unwrap().iter().find(|x| x.0 == q).map(|x| x.1) }
 /// The device is about to go away: releases what belonged to it.
 pub unsafe fn esquecer(d: usize) { let mut g = C.lock().unwrap(); if g.as_ref().is_some_and(|c| c.dev == d) { soltar(g.take().unwrap()); } FILAS.lock().unwrap().retain(|x| x.2 != d) }
 macro_rules! d { ($d:expr, $n:literal, ($($a:ty),*) -> $r:ty) => {{ let p = crate::vulkan::do_dev($n, $d)?; std::mem::transmute::<usize, unsafe extern "C" fn($($a),*) -> $r>(p) }} }
@@ -31,8 +33,8 @@ unsafe fn montar(dev: usize, sw: H, fmt: U, w: U, h: U) -> Option<Cad> { let f =
 unsafe fn soltar(c: Cad) -> Option<()> { if c.pool == 0 { return None } let z = std::ptr::null_mut::<c_void>(); for v in c.v { d!(c.dev, c"vkWaitForFences", (usize, U, *const H, U, u64) -> c_int)(c.dev, 1, &v.cerca, 1, 1_000_000_000); for b in [v.poe, v.tira].into_iter().flatten() { livrar(c.dev, b); } d!(c.dev, c"vkDestroyFence", (usize, H, P) -> ())(c.dev, v.cerca, z); }
     // the semaphores may still be with the presenter: they are a few bytes, and stay
     d!(c.dev, c"vkDestroyCommandPool", (usize, H, P) -> ())(c.dev, c.pool, z); Some(()) }
-unsafe fn livrar(dev: usize, b: Buf) -> Option<()> { let z = std::ptr::null_mut::<c_void>(); d!(dev, c"vkDestroyBuffer", (usize, H, P) -> ())(dev, b.b, z); d!(dev, c"vkFreeMemory", (usize, H, P) -> ())(dev, b.m, z); Some(()) }
-unsafe fn buf(dev: usize, tam: usize, uso: U, cache: bool) -> Option<Buf> { let z = std::ptr::null_mut::<c_void>(); let i = InfoBuf { t: 12, next: z, flags: 0, tam: tam as H, uso, modo: 0, nq: 0, q: z }; let mut b = 0; if d!(dev, c"vkCreateBuffer", (usize, *const InfoBuf, P, *mut H) -> c_int)(dev, &i, z, &mut b) != 0 { return None }
+pub unsafe fn livrar(dev: usize, b: Buf) -> Option<()> { let z = std::ptr::null_mut::<c_void>(); d!(dev, c"vkDestroyBuffer", (usize, H, P) -> ())(dev, b.b, z); d!(dev, c"vkFreeMemory", (usize, H, P) -> ())(dev, b.m, z); Some(()) }
+pub unsafe fn buf(dev: usize, tam: usize, uso: U, cache: bool) -> Option<Buf> { let z = std::ptr::null_mut::<c_void>(); let i = InfoBuf { t: 12, next: z, flags: 0, tam: tam as H, uso, modo: 0, nq: 0, q: z }; let mut b = 0; if d!(dev, c"vkCreateBuffer", (usize, *const InfoBuf, P, *mut H) -> c_int)(dev, &i, z, &mut b) != 0 { return None }
     let mut r = [0u64; 3]; d!(dev, c"vkGetBufferMemoryRequirements", (usize, H, *mut [u64; 3]) -> ())(dev, b, &mut r); let tipos = crate::vulkan::memoria(dev); let bits = r[2] as U; let acha = |q: U| (0..tipos.len()).find(|k| bits >> k & 1 != 0 && tipos[*k] & q == q); let t = if cache { acha(2 | 4 | 8).or(acha(2 | 4)) } else { acha(2 | 4) }?;
     let mi = InfoMem { t: 5, next: z, tam: r[0], tipo: t as U }; let mut m = 0; if d!(dev, c"vkAllocateMemory", (usize, *const InfoMem, P, *mut H) -> c_int)(dev, &mi, z, &mut m) != 0 { d!(dev, c"vkDestroyBuffer", (usize, H, P) -> ())(dev, b, z); return None }
     d!(dev, c"vkBindBufferMemory", (usize, H, H, H) -> c_int)(dev, b, m, 0); let mut p = z; if d!(dev, c"vkMapMemory", (usize, H, H, H, U, *mut P) -> c_int)(dev, m, 0, !0, 0, &mut p) != 0 { livrar(dev, Buf { b, m, p: 0, tam }); return None } Some(Buf { b, m, p: p as usize, tam }) }

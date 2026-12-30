@@ -1,6 +1,6 @@
 //! Vulkan bridge: the engine talks to the system's libvulkan; only what involves the Android window is translated.
 use crate::{c::*, egl::QUADROS, janela};
-use std::sync::{atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst}, OnceLock};
+use std::sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst}, OnceLock};
 type U = u32;
 const ANDROID: &str = "VK_KHR_android_surface";
 fn lib() -> Option<usize> { static L: OnceLock<usize> = OnceLock::new(); let l = *L.get_or_init(|| unsafe { dlopen(c"libvulkan.so.1".as_ptr(), 2) as usize }); (l != 0).then_some(l) }
@@ -17,6 +17,12 @@ fn placa_de(d: usize) -> usize { DISPS.lock().unwrap().iter().rev().find(|x| x.0
 unsafe extern "C" fn criar_disp(g: usize, c: P, a: P, o: *mut usize) -> c_int { let r = f!(c"vkCreateDevice", (usize, P, P, *mut usize) -> c_int)(g, c, a, o); if r == 0 { let mut v = DISPS.lock().unwrap(); v.retain(|x| x.0 != *o); v.push((*o, g)) } r }
 static GIPA_DEV: AtomicUsize = AtomicUsize::new(0);
 
+/// Is there an instance that can make surfaces without a window? The video encoder's input needs one.
+static FORA: AtomicBool = AtomicBool::new(false);
+pub fn fora() -> bool { FORA.load(SeqCst) }
+const SEM_TELA: &std::ffi::CStr = c"VK_EXT_headless_surface";
+unsafe fn tem_fora() -> bool { let f = f!(c"vkEnumerateInstanceExtensionProperties", (S, *mut U, *mut [u8; 260]) -> c_int); let mut n = 0; f(std::ptr::null(), &mut n, std::ptr::null_mut()); let mut v = vec![[0u8; 260]; n as usize]; f(std::ptr::null(), &mut n, v.as_mut_ptr()) >= 0 && v.iter().any(|e| txt(e.as_ptr() as S) == SEM_TELA.to_str().unwrap()) }
+
 /// VkExtensionProperties: name[256] + version. Linux's window extension shows up under the name of Android's.
 unsafe extern "C" fn ext_inst(camada: S, n: *mut U, o: *mut [u8; 260]) -> c_int {
     let r = f!(c"vkEnumerateInstanceExtensionProperties", (S, *mut U, *mut [u8; 260]) -> c_int)(camada, n, o);
@@ -24,15 +30,15 @@ unsafe extern "C" fn ext_inst(camada: S, n: *mut U, o: *mut [u8; 260]) -> c_int 
 }
 #[repr(C)] #[derive(Clone, Copy)] struct Inst { t: U, next: P, flags: U, app: P, nl: U, l: *const S, ne: U, e: *const S }
 unsafe extern "C" fn criar_inst(c: *const Inst, a: P, o: *mut usize) -> c_int {
-    let mut c = *c; let mut e: Vec<S> = if c.ne == 0 { vec![] } else { std::slice::from_raw_parts(c.e, c.ne as usize).to_vec() }; for x in &mut e { if txt(*x) == ANDROID { *x = extensao().as_ptr() } } c.e = e.as_ptr();
-    let r = f!(c"vkCreateInstance", (*const Inst, P, *mut usize) -> c_int)(&c, a, o); if r != 0 { eprintln!("[vulkan] vkCreateInstance: {r}") } r
+    let mut c = *c; let mut e: Vec<S> = if c.ne == 0 { vec![] } else { std::slice::from_raw_parts(c.e, c.ne as usize).to_vec() }; for x in &mut e { if txt(*x) == ANDROID { *x = extensao().as_ptr() } } let fora = tem_fora(); if fora && !e.iter().any(|x| txt(*x) == SEM_TELA.to_str().unwrap()) { e.push(SEM_TELA.as_ptr()); c.ne = e.len() as U } c.e = e.as_ptr();
+    let r = f!(c"vkCreateInstance", (*const Inst, P, *mut usize) -> c_int)(&c, a, o); if r != 0 { eprintln!("[vulkan] vkCreateInstance: {r}") } else { FORA.store(fora, SeqCst) } r
 }
 /// Is there a card that both draws and presents on this display? Without one the engine crashes instead of moving to OpenGL ES. Only valid once the window exists.
 pub fn mostra() -> bool { static M: OnceLock<bool> = OnceLock::new(); ativo() && *M.get_or_init(|| { let r = unsafe { sondar() }.unwrap_or(false); if !r { println!("[vulkan] no card can present on this display; using OpenGL ES") } r }) }
 unsafe fn sondar() -> Option<bool> {
     let ext = [c"VK_KHR_surface".as_ptr(), extensao().as_ptr()]; let c = Inst { t: 1, next: std::ptr::null_mut(), flags: 0, app: std::ptr::null_mut(), nl: 0, l: std::ptr::null(), ne: 2, e: ext.as_ptr() }; let z = std::ptr::null_mut(); let mut i = 0usize;
     if f!(c"vkCreateInstance", (*const Inst, P, *mut usize) -> c_int)(&c, z, &mut i) != 0 { return None } let mut s = 0u64; let mut ok = None;
-    if criar_sup(i, z, z, &mut s) == 0 { let mut g = [0usize; 16]; let mut n = 16; placas(i, &mut n, g.as_mut_ptr());
+    if criar_sup(i, z as *const SupA, z, &mut s) == 0 { let mut g = [0usize; 16]; let mut n = 16; placas(i, &mut n, g.as_mut_ptr());
         // the engine picks the dedicated card, if there is one; that is the one that has to work (type 2, at VkPhysicalDeviceProperties + 16)
         let tipo = |g: usize| { let mut b = [0u8; 2048]; f!(c"vkGetPhysicalDeviceProperties", (usize, *mut u8) -> ())(g, b.as_mut_ptr()); b[16] }; let g = &g[..n as usize]; let g = *g.iter().find(|g| tipo(**g) == 2).or(g.first())?;
         let mut q = [[0u32; 6]; 16]; let mut m = 16; f!(c"vkGetPhysicalDeviceQueueFamilyProperties", (usize, *mut U, *mut [U; 6]) -> ())(g, &mut m, q.as_mut_ptr());
@@ -40,16 +46,20 @@ unsafe fn sondar() -> Option<bool> {
     f!(c"vkDestroyInstance", (usize, P) -> ())(i, z); ok
 }
 #[repr(C)] struct SupX { t: U, next: P, flags: U, dpy: P, w: usize }
-unsafe extern "C" fn criar_sup(i: usize, _: P, a: P, o: *mut u64) -> c_int {
+#[repr(C)] struct SupA { t: U, next: P, flags: U, jan: usize }
+#[repr(C)] struct SupF { t: U, next: P, flags: U }
+unsafe extern "C" fn criar_sup(i: usize, q: *const SupA, a: P, o: *mut u64) -> c_int {
+    if let Some((j, (w, h))) = q.as_ref().and_then(|q| Some((q.jan, crate::midia::janela(q.jan)?))) { let p = f!(c"vkGetInstanceProcAddr", (usize, S) -> usize)(i, c"vkCreateHeadlessSurfaceEXT".as_ptr()); if p == 0 { return -7 }
+        let r = std::mem::transmute::<usize, unsafe extern "C" fn(usize, *const SupF, P, *mut u64) -> c_int>(p)(i, &SupF { t: 1000256000, next: std::ptr::null_mut(), flags: 0 }, a, o); if r == 0 { crate::superficie::anotar(*o, Some((j, w, h))) } println!("[vulkan] encoder surface {w}x{h}: {r}"); return r }
     let (t, d, w) = match janela::wayland() { Some((d, s)) => (1000006000, d, s), None => (1000004000, janela::dpy(), crate::android::WIN.xid.load(SeqCst) as usize) };
     let c = SupX { t, next: std::ptr::null_mut(), flags: 0, dpy: d, w }; let n = if t == 1000006000 { c"vkCreateWaylandSurfaceKHR" } else { c"vkCreateXlibSurfaceKHR" };
     let p = f!(c"vkGetInstanceProcAddr", (usize, S) -> usize)(i, n.as_ptr()); if p == 0 { eprintln!("[vulkan] {} missing", n.to_string_lossy()); return -7 }
-    let r = std::mem::transmute::<usize, unsafe extern "C" fn(usize, *const SupX, P, *mut u64) -> c_int>(p)(i, &c, a, o); println!("[vulkan] surface {}: {r}", if t == 1000006000 { "Wayland" } else { "X11" }); r
+    let r = std::mem::transmute::<usize, unsafe extern "C" fn(usize, *const SupX, P, *mut u64) -> c_int>(p)(i, &c, a, o); if r == 0 { crate::superficie::anotar(*o, None) } println!("[vulkan] surface {}: {r}", if t == 1000006000 { "Wayland" } else { "X11" }); r
 }
 /// On Wayland the surface's size is undefined (!0); on Android it always exists.
 unsafe extern "C" fn capacidades(g: usize, s: u64, o: *mut [U; 13]) -> c_int {
     PLACA.store(g, SeqCst); let r = f!(c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", (usize, u64, *mut [U; 13]) -> c_int)(g, s, o);
-    if r == 0 { let c = &mut *o; if c[2] == !0 { let (w, h) = crate::android::size(); c[2] = w as U; c[3] = h as U; } } r
+    if r == 0 { let c = &mut *o; if let Some((_, w, h)) = crate::superficie::sup(s) { c[2] = w; c[3] = h } else if c[2] == !0 { let (w, h) = crate::android::size(); c[2] = w as U; c[3] = h as U; } } r
 }
 /// Order of preference: immediate = 0, mailbox = 1, fifo = 2, fifo relaxed = 3. fifo always exists.
 fn modos(m: Option<&str>, vsync: bool) -> &'static [U] { match m.map(|m| m.to_ascii_lowercase()).as_deref() { Some("immediate") => &[0, 1], Some("mailbox") => &[1, 0], Some("fifo") => &[2], Some("fifo-relaxed") => &[3, 2], _ => if vsync { &[2] } else { &[1, 0] } } }
@@ -58,25 +68,30 @@ static CADEIA: AtomicU64 = AtomicU64::new(0);
 pub fn cadeia() -> Option<(c_int, c_int)> { let c = CADEIA.load(SeqCst); (c != 0).then_some(((c >> 32) as c_int, c as u32 as c_int)) }
 #[repr(C)] #[derive(Clone, Copy)] struct Cadeia { t: U, next: P, flags: U, sup: u64, min: U, fmt: U, cor: U, w: U, h: U, cam: U, uso: U, modo: U, nq: U, q: P, giro: U, alfa: U, apres: U, corta: U, velha: u64 }
 unsafe extern "C" fn criar_cadeia(d: usize, c: *const Cadeia, a: P, o: *mut u64) -> c_int {
-    let mut c = *c; let g = placa_de(d);
+    let mut c = *c; let g = placa_de(d); let jan = crate::superficie::sup(c.sup);
     if g != 0 { let mut k = [0; 13]; capacidades(g, c.sup, &mut k); if k[12] & 3 == 3 { c.uso |= 3 /* copy from and to: screenshots and overlay */ } if k[11] & c.alfa == 0 { c.alfa = k[11] & k[11].wrapping_neg() } if k[9] & c.giro == 0 { c.giro = k[10] }
         // without vsync, the pace is set by Roblox's own FPS limit; CAMADA_VSYNC=1 brings vsync back
         let (ap, vs) = (std::env::var("CAMADA_APRESENTACAO").ok(), std::env::var("CAMADA_VSYNC").is_ok_and(|v| v == "1")); let quer = modos(ap.as_deref(), vs);
         // the engine sometimes already asks for immediate; the user's choice always wins
-        if ap.is_some() || vs || c.apres == 2 { let mut m = [0; 16]; let mut n = 16; f!(c"vkGetPhysicalDeviceSurfacePresentModesKHR", (usize, u64, *mut U, *mut U) -> c_int)(g, c.sup, &mut n, m.as_mut_ptr());
+        if jan.is_none() && (ap.is_some() || vs || c.apres == 2) { let mut m = [0; 16]; let mut n = 16; f!(c"vkGetPhysicalDeviceSurfacePresentModesKHR", (usize, u64, *mut U, *mut U) -> c_int)(g, c.sup, &mut n, m.as_mut_ptr());
             if let Some(x) = quer.iter().copied().find(|x| m[..n as usize].contains(x)) { c.apres = x; if x == 1 && (k[1] == 0 || k[1] >= 3) { c.min = c.min.max(3) } } } }
     let r = do_dev(c"vkCreateSwapchainKHR", d).map_or(-7, |p| std::mem::transmute::<usize, unsafe extern "C" fn(usize, *const Cadeia, P, *mut u64) -> c_int>(p)(d, &c, a, o));
+    if let Some((j, ..)) = jan { println!("[vulkan] encoder swapchain {}x{}: {r}", c.w, c.h); if r == 0 { crate::superficie::cadeia(d, *o, j, c.fmt, c.w, c.h, c.uso & 1 != 0) } return r }
     if r == 0 { CADEIA.store((c.w as u64) << 32 | c.h as u64, SeqCst); crate::quadro::cadeia(d, *o, c.fmt, c.w, c.h, c.uso & 3 == 3) }
     println!("[vulkan] swapchain {}x{} with {} images, {}: {r}", c.w, c.h, c.min, ["no vsync (immediate)", "no vsync (mailbox)", "vsync", "relaxed vsync"].get(c.apres as usize).unwrap_or(&"?")); r
 }
+unsafe extern "C" fn destruir_cadeia(d: usize, sw: u64, a: P) { crate::superficie::destruir(sw); let p = da_placa(c"vkDestroySwapchainKHR", d); if p != 0 { std::mem::transmute::<usize, unsafe extern "C" fn(usize, u64, P)>(p)(d, sw, a) } }
 pub unsafe fn do_dev(n: &std::ffi::CStr, d: usize) -> Option<usize> { let p = f!(c"vkGetDeviceProcAddr", (usize, S) -> usize)(d, n.as_ptr()); (p != 0).then_some(p) }
 /// The driver's function for this device, looked up on every call on purpose: when the screen changes the engine may rebuild everything, and then the Vulkan loader takes the driver out of memory and brings it back at another address
 /// (on AMD, libvulkan_radeon.so). An address kept from the previous device crashed the game on the first image after that.
 unsafe fn da_placa(n: &std::ffi::CStr, d: usize) -> usize { if d == 0 { return real(n) } do_dev(n, d).unwrap_or_else(|| real(n)) }
 /// The engine is about to shut the card down: what the overlay and captures kept from it has to go first.
-unsafe extern "C" fn destruir_disp(d: usize, a: P) { if d == 0 { return } crate::quadro::esquecer(d); DISPS.lock().unwrap().retain(|x| x.0 != d); let _ = GIPA_DEV.compare_exchange(d, 0, SeqCst, SeqCst); let p = da_placa(c"vkDestroyDevice", d); if p != 0 { std::mem::transmute::<usize, unsafe extern "C" fn(usize, P)>(p)(d, a) } }
+unsafe extern "C" fn destruir_disp(d: usize, a: P) { if d == 0 { return } crate::superficie::esquecer(d); crate::quadro::esquecer(d); DISPS.lock().unwrap().retain(|x| x.0 != d); let _ = GIPA_DEV.compare_exchange(d, 0, SeqCst, SeqCst); let p = da_placa(c"vkDestroyDevice", d); if p != 0 { std::mem::transmute::<usize, unsafe extern "C" fn(usize, P)>(p)(d, a) } }
 unsafe extern "C" fn apresentar(q: usize, i: P) -> c_int {
     let d = crate::quadro::dono(q).unwrap_or_else(|| GIPA_DEV.load(SeqCst)); let p = da_placa(c"vkQueuePresentKHR", d);
+    // the encoder's images aren't frames of the game: no overlay, no frame limit and no counting
+    let (sem, so) = crate::superficie::vulkan(q, i); let o = &*(i as *const crate::quadro::Pres); let troca = sem.as_ref().map(|s| crate::quadro::Pres { t: o.t, next: o.next, nw: 1, w: s, ns: o.ns, sw: o.sw, idx: o.idx, res: o.res }); let i = troca.as_ref().map_or(i, |t| t as *const crate::quadro::Pres as P);
+    if so { return sem_aviso(std::mem::transmute::<usize, unsafe extern "C" fn(usize, P) -> c_int>(p)(q, i)) }
     crate::painel::quadro(); crate::jogo::ritmo(); let r = match crate::quadro::vulkan(q, i) { Some(s) => crate::quadro::apresentar(p, q, i, s), None => std::mem::transmute::<usize, unsafe extern "C" fn(usize, P) -> c_int>(p)(q, i) };
     if QUADROS.fetch_add(1, SeqCst) == 0 { let g = placa_de(d); let mut b = [0u8; 2048]; if g != 0 { f!(c"vkGetPhysicalDeviceProperties", (usize, *mut u8) -> ())(g, b.as_mut_ptr()) } let v = u32::from_le_bytes(b[..4].try_into().unwrap()); println!("[vulkan] first frame; GPU: {} / Vulkan {}.{}.{}", txt(b[20..].as_ptr() as S), v >> 22 & 127, v >> 12 & 1023, v & 4095) }
     // VK_SUBOPTIMAL_KHR isn't an error: the engine recreates the swapchain when it gets the window's new size
@@ -115,9 +130,9 @@ pub fn memoria(d: usize) -> Vec<U> { unsafe { let g = placa_de(d); if g == 0 { r
 pub unsafe fn listar() { if lib().is_none() { return } let c = Inst { t: 1, next: std::ptr::null_mut(), flags: 0, app: std::ptr::null_mut(), nl: 0, l: std::ptr::null(), ne: 0, e: std::ptr::null() }; let mut i = 0usize; if f!(c"vkCreateInstance", (*const Inst, P, *mut usize) -> c_int)(&c, std::ptr::null_mut(), &mut i) != 0 { return } let mut g = [0usize; 16]; let mut n = 16; f!(c"vkEnumeratePhysicalDevices", (usize, *mut U, *mut usize) -> c_int)(i, &mut n, g.as_mut_ptr());
     for x in &g[..n as usize] { let (nome, t) = ficha(*x); println!("{nome}\t{}", ["other", "integrated", "dedicated", "virtual", "processor"].get(t as usize).unwrap_or(&"other")) } }
 unsafe extern "C" fn gipa(i: usize, n: S) -> usize { let t = txt(n); if let Some(p) = nosso(&t) { return p } f!(c"vkGetInstanceProcAddr", (usize, S) -> usize)(i, n) }
-unsafe extern "C" fn gdpa(d: usize, n: S) -> usize { let t = txt(n); if let "vkCreateSwapchainKHR" | "vkQueuePresentKHR" | "vkAcquireNextImageKHR" | "vkAcquireNextImage2KHR" | "vkGetDeviceQueue" | "vkGetDeviceQueue2" | "vkDestroyDevice" = t.as_str() { GIPA_DEV.store(d, SeqCst); return nosso(&t).unwrap() } f!(c"vkGetDeviceProcAddr", (usize, S) -> usize)(d, n) }
+unsafe extern "C" fn gdpa(d: usize, n: S) -> usize { let t = txt(n); if let "vkCreateSwapchainKHR" | "vkQueuePresentKHR" | "vkAcquireNextImageKHR" | "vkAcquireNextImage2KHR" | "vkGetDeviceQueue" | "vkGetDeviceQueue2" | "vkDestroySwapchainKHR" | "vkDestroyDevice" = t.as_str() { GIPA_DEV.store(d, SeqCst); return nosso(&t).unwrap() } f!(c"vkGetDeviceProcAddr", (usize, S) -> usize)(d, n) }
 fn nosso(n: &str) -> Option<usize> { Some(match n { "vkGetInstanceProcAddr" => gipa as *const () as usize, "vkGetDeviceProcAddr" => gdpa as *const () as usize, "vkCreateInstance" => criar_inst as *const () as usize, "vkEnumerateInstanceExtensionProperties" => ext_inst as *const () as usize,
-    "vkCreateAndroidSurfaceKHR" => criar_sup as *const () as usize, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR" => capacidades as *const () as usize, "vkCreateSwapchainKHR" => criar_cadeia as *const () as usize, "vkQueuePresentKHR" => apresentar as *const () as usize, "vkAcquireNextImageKHR" => pegar as *const () as usize, "vkAcquireNextImage2KHR" => pegar2 as *const () as usize, "vkGetDeviceQueue" => fila1 as *const () as usize, "vkGetDeviceQueue2" => fila2 as *const () as usize, "vkDestroyDevice" => destruir_disp as *const () as usize, "vkCreateDevice" => criar_disp as *const () as usize, "vkEnumeratePhysicalDevices" => placas as *const () as usize,
+    "vkCreateAndroidSurfaceKHR" => criar_sup as *const () as usize, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR" => capacidades as *const () as usize, "vkCreateSwapchainKHR" => criar_cadeia as *const () as usize, "vkQueuePresentKHR" => apresentar as *const () as usize, "vkAcquireNextImageKHR" => pegar as *const () as usize, "vkAcquireNextImage2KHR" => pegar2 as *const () as usize, "vkGetDeviceQueue" => fila1 as *const () as usize, "vkGetDeviceQueue2" => fila2 as *const () as usize, "vkDestroySwapchainKHR" => destruir_cadeia as *const () as usize, "vkDestroyDevice" => destruir_disp as *const () as usize, "vkCreateDevice" => criar_disp as *const () as usize, "vkEnumeratePhysicalDevices" => placas as *const () as usize,
     "vkGetPhysicalDeviceMemoryProperties" if antigo(crate::java::versao()) => mem1 as *const () as usize, "vkGetPhysicalDeviceMemoryProperties2" | "vkGetPhysicalDeviceMemoryProperties2KHR" if antigo(crate::java::versao()) && unsafe { real(c"vkGetPhysicalDeviceMemoryProperties2") } != 0 => mem2 as *const () as usize, _ => return None }) }
 pub fn get(n: &str) -> Option<usize> { if !n.starts_with("vk") || !ativo() { return None } nosso(n).or_else(|| { let c = std::ffi::CString::new(n).ok()?; let p = unsafe { real(&c) }; (p != 0).then_some(p) }) }
 #[cfg(test)] mod t { use super::*; #[test] fn structures() { assert_eq!((std::mem::size_of::<Inst>(), std::mem::size_of::<Cadeia>(), std::mem::size_of::<SupX>()), (64, 104, 40)); assert_eq!((std::mem::offset_of!(Cadeia, alfa), std::mem::offset_of!(Cadeia, apres), std::mem::offset_of!(Cadeia, velha)), (84, 88, 96)); assert!(get("eglX").is_none()); assert_eq!((sem_aviso(1000001003), sem_aviso(0), sem_aviso(-1000001004), sem_aviso(2)), (0, 0, -1000001004, 2)); }

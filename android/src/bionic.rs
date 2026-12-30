@@ -156,7 +156,7 @@ const NOSSA: usize = 0x4c4942;
 unsafe extern "C" fn b_dlopen(n: S, _: c_int) -> P {
     if n.is_null() { return NOSSA as P }
     let s = txt(n); let b = s.rsplit('/').next().unwrap();
-    let ok = ["libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so", "libEGL.so", "libGLESv2.so", "libOpenSLES.so", "libroblox.so"].contains(&b) || (b.starts_with("libvulkan.so") && crate::vulkan::mostra());
+    let ok = ["libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so", "libEGL.so", "libGLESv2.so", "libOpenSLES.so", "libmediandk.so", "libroblox.so"].contains(&b) || (b.starts_with("libvulkan.so") && crate::vulkan::mostra());
     eprintln!("[camada] dlopen({s}) -> {}", if ok { "ok" } else { "missing" });
     if ok { NOSSA as P } else { null_mut() }
 }

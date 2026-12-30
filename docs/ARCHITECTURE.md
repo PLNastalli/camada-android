@@ -32,6 +32,7 @@
 | `sles.rs`, `som.rs` | sound output and microphone on PulseAudio/PipeWire, and the list of devices |
 | `web.rs` | session, permissions, and web windows (WebKitGTK in a separate process) |
 | `midia.rs` | `AMediaCodec` and `AMediaFormat` over the system's ffmpeg, in a separate process: H.264, H.265 and AAC decoding, H.264 and AAC encoding |
+| `superficie.rs` | the encoder's input window: an off-screen Vulkan surface the engine draws its clips on, copied to `midia.rs` |
 | `ajuda.rs` | small helper outside the sandbox: system notices, the official Robux page and the captures folder. It only accepts a fixed list of requests, with texts and addresses of its own |
 | `partilha.rs` | copying, sharing and "save to album", which on Android the app does for the engine |
 | `plugins.rs` | plugin permissions, sandbox and notices |
