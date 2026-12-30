@@ -143,7 +143,7 @@ Everything below can be set in the launcher, without a terminal:
 - **Accounts:** switch from the menu at the top left. Each has its own login and data.
 - **Join:** search for a game, or paste a link (private servers included).
 - **Graphics:** performance, balanced or quality profile, Vulkan or OpenGL, present mode, GPU, monitor and interface scale. Profiles use Roblox's own quality settings.
-- **Game:** rejoin after your internet drops, frame rate in the background (30 FPS by default), GameMode, microphone.
+- **Game:** rejoin after your internet drops, anti-AFK (a harmless key press every 2 minutes, on by default), frame rate in the background (30 FPS by default), GameMode, microphone.
 - **Security:** sandbox, and a session encrypted with a key kept in KWallet or GNOME Keyring.
 - **Tools:** update camada-android, update Roblox or go back a version, import preferences from Sober or Cordial (never accounts or fflags), add to Steam.
 
@@ -189,6 +189,7 @@ A plugin is a separate program that receives notices, one JSON line at a time. I
 | `CAMADA_GRAPHICS_PROFILE=…` | `performance`, `balanced` or `quality` |
 | `CAMADA_BACKGROUND_FPS=15` | frame rate after 3 s in the background (default 30); `0` doesn't limit it |
 | `CAMADA_RECONNECT=0` | don't rejoin after an internet drop |
+| `CAMADA_ANTIAFK=0` | don't press a harmless key every 2 minutes to avoid being kicked for being idle |
 | `CAMADA_KEYRING=1` | encrypt the session with the system keyring |
 | `CAMADA_OVERLAY=1` | start with the overlay on |
 | `CAMADA_CAPTURES=folder` | where screenshots and recordings go |

@@ -30,7 +30,7 @@ O instalador se chamava `instalar.sh`. Esse endereço e as opções dele (`--com
 - **Funciona em uso real:** login com captcha, entrar em jogos, som, teclado e mouse.
 - **Funciona nas telas de login, falta testar em partidas longas:** Vulkan, Wayland nativo e isolamento.
 - **Contas:** `camada-android --profile=NOME` abre outra conta com dados separados, inclusive ao mesmo tempo.
-- **Launcher:** contas, busca de jogos, jogos recentes, perfis gráficos, placa de vídeo, monitor, plugins, atualização, importação do Sober e do Cordial e atalho na Steam, tudo sem terminal.
+- **Launcher:** contas, busca de jogos, jogos recentes, perfis gráficos, placa de vídeo, monitor, anti-AFK (uma tecla inofensiva a cada 2 minutos, ligado por padrão), plugins, atualização, importação do Sober e do Cordial e atalho na Steam, tudo sem terminal.
 - **Atualização:** ao abrir, o launcher baixa a versão publicada mais nova, confere e troca sozinho, nunca com o Roblox aberto. Nos ajustes dá para só ser avisado ou não procurar. Depois de `bash camada-install.sh --rollback`, a versão que você largou não volta sozinha. Para atualizar o Flatpak, baixe o `camada-android.flatpak` novo e abra: ele instala por cima. O Flatpak e as cópias que não vieram do instalador só avisam, e abrir o jogo sem o launcher não atualiza.
 - **Teclas no jogo:** F8 mostra FPS, CPU, GPU, memória e ping; F12 captura a tela; Shift+F12 grava (precisa do `ffmpeg`); Ctrl+V cola numa caixa de texto; F11 ou Alt+Enter alternam a tela cheia.
 - **Novo, falta testar no uso real:** voltar ao jogo quando a internet cai, menos FPS em segundo plano, sessão cifrada no chaveiro (desligada por padrão), importação e Steam.

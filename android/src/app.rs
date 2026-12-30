@@ -122,7 +122,7 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
     let t0 = std::time::Instant::now(); let (mut mx, mut my) = (0f32, 0f32); let mut salvo = t0; let mut pintado = t0; let mut troca = Troca::default(); let mut caixa: Option<(i64, String, bool, janela::Caixa)> = None; let mut preso: Option<(c_int, c_int, bool)> = None; let mut direito: Option<(c_int, c_int)> = None; let mut caixa_velha = false; let mut compondo = String::new(); let mut apertado = Apertado::default();
     let f = |m: &str| nat(m).unwrap_or(0);
     let key = f(&format!("{GL}.nativePassKeyEvent")); let mv = f(&format!("{IN}.nativePassMouseMove")); let bt = f(&format!("{IN}.nativePassMouseButton")); let wh = f(&format!("{IN}.nativePassMouseWheel")); let lk = f(&format!("{IN}.nativeGetMainWindowIsMouseLockedCenter"));
-    let (e, cg, ci) = (jni::env(), class(GL), class(IN)); let mut pronto = false;
+    let (e, cg, ci) = (jni::env(), class(GL), class(IN)); let mut pronto = false; let antiafk = crate::ajustes::ligado("CAMADA_ANTIAFK", true); let mut afk_prox = t0 + std::time::Duration::from_secs(120);
     let mut controles = crate::controle::Controles::default(); let mut vibram = false; let mut gestos = crate::gestos::Gestos::default(); crate::sensores::iniciar(); let mut fusao = crate::sensores::quer().then(crate::sensores::Fusao::nova); let mut foco = true; let mut boa = false;
     let mut marca = (0u64, t0); loop { let _quadro = jni::Quadro::novo();
         if segundos.is_some_and(|s| t0.elapsed().as_secs() + 4 >= s) && marca.0 == 0 { marca = (crate::egl::QUADROS.load(std::sync::atomic::Ordering::SeqCst), std::time::Instant::now()) }
@@ -150,6 +150,9 @@ pub unsafe fn rodar(segundos: Option<u64>, mut link: Option<String>) {
                 }
             }
         }
+        // anti-AFK: a harmless key tap every 2 minutes (right Alt), through the same nativePassKeyEvent that real keys use
+        if pronto && antiafk && std::time::Instant::now() >= afk_prox { let agora = std::time::Instant::now(); afk_prox = agora + std::time::Duration::from_secs(120);
+            let k: unsafe extern "C" fn(P, R, u8, c_int, c_int, u8) = std::mem::transmute(key); k(e, cg, 1, 100, 58, 0); std::thread::sleep(std::time::Duration::from_millis(12)); k(e, cg, 0, 100, 58, 0) }
         if pronto && salvo.elapsed().as_secs() >= 30 { salvo = std::time::Instant::now(); web::salvar(); crate::jogo::salvar() }
         while let Ok(p) = rx.try_recv() { match p {
             Pedido::Teclado(id, t, manual, c) => { if crate::verbose() { eprintln!("[camada] text field active") } janela::editar(None, ""); janela::editar(Some(&c), &t); caixa = Some((id, t, manual, c)) } Pedido::SemTeclado => { caixa = None; janela::editar(None, "") } Pedido::CaixaMudou => caixa_velha = true,
